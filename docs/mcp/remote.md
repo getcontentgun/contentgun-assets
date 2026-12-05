@@ -170,6 +170,7 @@ The server reads its settings from the environment only, never from `.env`.
 | `MCP_REDIRECT_URIS` | no | Further allowed callbacks, `https://` addresses, comma-separated |
 | `MCP_IMPRINT_URL`, `MCP_PRIVACY_URL` | no | Links in the footer of the sign-in page |
 | `ASSETS_TIMEOUT_S` | no | Time for one request to the service, default 30 |
+| `LOG_FORMAT` | no | `text` (default), lines on stderr, or `json`, one JSON object per line on stdout, see [../events/README.md](../events/README.md) |
 
 A missing or invalid setting stops the start with a sentence that names it.
 
@@ -244,9 +245,11 @@ start compose again, and change the URL of the connector.
 
 ## Logs
 
-The server logs to stderr: registrations by the host of their callback, codes sent and held back,
-completed sign-ins and refused renewals with their reason, each with the tenant and the address
-masked to its first letter and domain (`t…@acme.example`). It never logs a token, a code, a client
+The server logs to stderr, or with `LOG_FORMAT=json` one JSON object per line to stdout, in the
+form of the service's lines, see [../events/README.md](../events/README.md). It logs
+registrations by the host of their callback, codes sent and held back, completed sign-ins and
+refused renewals with their reason, each with the tenant and the address masked to its first
+letter and domain (`t…@acme.example`). It never logs a token, a code, a client
 secret, `MCP_SECRET` or a full address, and an address that belongs to no tenant not at all.
 
 ## Limits
@@ -279,6 +282,7 @@ A code held back by a limit gets the same page as one sent, and the log says so.
 | `accounts.py` | Address to tenant, from the tenants file or `MCP_EMAILS` |
 | `signing.py` | HMAC keys derived per purpose from `MCP_SECRET` and `MCP_PUBLIC_URL` |
 | `mailer.py` | SMTP and the console |
+| `logs.py` | The log lines: text, or JSON with `LOG_FORMAT=json`, in the form of `app/logs.py`, which this folder may not import |
 | `version.py` | The version, the same as the service's |
 
 The remote modules import nothing that only the local server uses, and

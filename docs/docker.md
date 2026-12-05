@@ -40,6 +40,7 @@ PORT=8011 docker compose -f compose.dev.yaml up
 | Bundles | the built-in bundles in `/app/bundles`, where the service finds them on its own |
 | User | `pwuser`, which the base image creates; the service never runs as root |
 | Port | `8010`, uvicorn on `0.0.0.0` inside the container |
+| Start | `uvicorn` with `--no-access-log`: an access line names the path of a request, and the paths of uploads and results are URLs the service hands out, see [events/README.md](events/README.md#no-access-log) |
 | Health | `HEALTHCHECK` calls `/health` every 30 seconds |
 
 `.dockerignore` lists what the builds may see instead of what they may not: everything is
@@ -94,6 +95,13 @@ to empty on top: both name paths of the host, which do not exist in the containe
 would otherwise hand them over. A blank value counts as unset, so the container runs with the one
 tenant of `API_KEYS` and the built-in bundles. `DEFAULT_TEMPLATE` has to name a template the tenant
 can use, or the container stops at startup with a message listing the ones it found.
+
+`LOG_FORMAT` goes to the service and, with the profile `remote`, to the MCP server, from the shell
+or from `.env`. To see the lines as production keeps them, one JSON object per line:
+
+```
+LOG_FORMAT=json docker compose -f compose.dev.yaml up
+```
 
 ## Bundles
 
@@ -190,10 +198,11 @@ docker build -f docker/mcp.Dockerfile -t contentgun-mcp .
 
 ## Smoke test
 
-`bin/smoke` starts a built image, waits for `/health` and sends one request: the service renders
-a card of the built-in `demo` bundle, the MCP server answers `/mcp` without a token with `401` and
-the metadata claude.ai starts from. Both checks also make sure the container does not run as root.
-CI runs it after every build; locally:
+`bin/smoke` starts a built image with `LOG_FORMAT=json`, waits for `/health` and sends one
+request: the service renders a card of the built-in `demo` bundle, the MCP server answers `/mcp`
+without a token with `401` and the metadata claude.ai starts from. Both checks also make sure that
+every line of the container's log is a JSON log line, that none comes from an access log, and that
+the container does not run as root. CI runs it after every build; locally:
 
 ```
 bin/smoke assets contentgun-assets

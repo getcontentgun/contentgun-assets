@@ -160,8 +160,9 @@ with the internal key. Settings, sign-in and operation are in
 
 [docs/README.md](docs/README.md) is the API reference: one page per endpoint, plus the
 authentication rules. [docs/tenants/README.md](docs/tenants/README.md) describes tenants, keys and
-the tenants file, [docs/storage/README.md](docs/storage/README.md) the bucket. [CLAUDE.md](CLAUDE.md)
-holds the architecture and the pitfalls of the rendering.
+the tenants file, [docs/storage/README.md](docs/storage/README.md) the bucket,
+[docs/events/README.md](docs/events/README.md) the log lines. [CLAUDE.md](CLAUDE.md) holds the
+architecture and the pitfalls of the rendering.
 
 ## Configuration
 
@@ -181,6 +182,7 @@ holds the architecture and the pitfalls of the rendering.
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | empty | The bucket for results, uploads and the bundles of the tenants, see [docs/storage/README.md](docs/storage/README.md). All of them with `PUBLIC_FILES_URL`, or none |
 | `PUBLIC_FILES_URL` | empty | The address under which callers reach `/o/` and `/u/` of the service |
 | `STORAGE_TTL_HOURS` | `24` | How long results and uploads stay available |
+| `LOG_FORMAT` | `text` | `text` writes plain lines to stderr, `json` one JSON object per line to stdout, as production keeps them, see [docs/events/README.md](docs/events/README.md) |
 
 The handle on the card comes from the request. There is no server-side account list.
 

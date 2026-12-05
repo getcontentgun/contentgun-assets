@@ -525,5 +525,6 @@ async def test_rendering_logs_no_url(caplog):
         await tool(remote.client, token, "render_carousel", CAROUSEL)
         await tool(remote.client, token, "create_upload")
     for record in caplog.records:
-        assert "files.test" not in record.getMessage(), record.getMessage()
+        for part in ("files.test", "/u/", "/o/"):
+            assert part not in record.getMessage(), record.getMessage()
     assert any("tenant=default" in record.getMessage() for record in caplog.records)

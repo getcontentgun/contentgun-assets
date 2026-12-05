@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -28,6 +29,15 @@ class Settings(BaseSettings):
     s3_secret_key: str = ""
     public_files_url: str = ""
     storage_ttl_hours: int = Field(default=24, ge=1, le=8760)
+    log_format: Literal["text", "json"] = "text"
+
+    @field_validator("log_format", mode="before")
+    @classmethod
+    def blank_means_text(cls, value: object) -> object:
+        # Compose passes a blank LOG_FORMAT when neither the shell nor .env sets it.
+        if isinstance(value, str):
+            return value.strip().lower() or "text"
+        return value
 
     @field_validator("tenants_file", "bundles_dir", mode="before")
     @classmethod

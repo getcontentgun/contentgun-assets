@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 #
-# Starts a built image, waits for its health check and sends the one request a release depends
-# on, then removes the container. CI runs it after every build; locally it needs Docker.
+# Starts a built image with the JSON logs of production, waits for its health check, sends the one
+# request a release depends on and checks that every line of the log is a JSON log line and none
+# comes from an access log, then removes the container. CI runs it after every build; locally it
+# needs Docker.
 #
 # Usage: bin/smoke assets <image>    renders a card of the built-in demo bundle
 #        bin/smoke mcp <image>       checks the 401 and the metadata claude.ai starts from
@@ -61,6 +63,27 @@ wait_for_health() {
     done
 }
 
+check_log() {
+    docker logs "${container}" >"${work_dir}/log" 2>&1
+    python3 - "${work_dir}/log" <<'PYTHON' || fail "the log holds a line that is no JSON log line."
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as log:
+    for number, line in enumerate(log, start=1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            record = None
+        if not isinstance(record, dict) or not {"time", "level", "logger", "msg"} <= set(record):
+            sys.exit(f"line {number} is no JSON log line: {line.strip()[:300]}")
+        if " HTTP/1." in str(record["msg"]):
+            sys.exit(f"line {number} comes from an access log: {line.strip()[:300]}")
+PYTHON
+}
+
 if [[ -z "${kind}" || -z "${image}" ]]; then
     usage
 fi
@@ -70,7 +93,7 @@ case "${kind}" in
     assets)
         api_key="$(random_key)"
         container="$(docker run -d --init --shm-size=1g -p "127.0.0.1:${port}:8010" \
-            -e "API_KEYS=${api_key}" "${image}")"
+            -e "API_KEYS=${api_key}" -e LOG_FORMAT=json "${image}")"
         wait_for_health
         status="$(curl -sS -o "${work_dir}/card.png" -w '%{http_code}' \
             -H "Authorization: Bearer ${api_key}" -H "Content-Type: application/json" \
@@ -87,7 +110,8 @@ case "${kind}" in
         container="$(docker run -d -p "127.0.0.1:${port}:8020" \
             -e "MCP_PUBLIC_URL=${base}" -e "MCP_SECRET=$(random_key)" \
             -e "INTERNAL_KEY=$(random_key)" -e "ASSETS_BASE_URL=http://127.0.0.1:9" \
-            -e "MCP_EMAILS=smoke@example.com" -e "MCP_MAIL=console" "${image}")"
+            -e "MCP_EMAILS=smoke@example.com" -e "MCP_MAIL=console" -e LOG_FORMAT=json \
+            "${image}")"
         wait_for_health
         curl -sS -o /dev/null -D "${work_dir}/headers" -X POST \
             -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
@@ -110,6 +134,7 @@ case "${kind}" in
         ;;
 esac
 
+check_log
 if [[ "$(docker exec "${container}" id -u)" == "0" ]]; then
     fail "the container runs as root."
 fi

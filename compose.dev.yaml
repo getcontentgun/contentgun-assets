@@ -13,8 +13,10 @@ services:
       TENANTS_FILE: ""
       # 127.0.0.1 is the container itself; the storage of the profile below is "storage".
       S3_ENDPOINT: ${S3_ENDPOINT_IN_COMPOSE:-${S3_ENDPOINT:-}}
-      # Here, so that the address of a tunnel exported in the shell wins over the line in .env.
+      # Here, so that a value exported in the shell, such as the address of a tunnel, wins over
+      # the line in .env.
       PUBLIC_FILES_URL: ${PUBLIC_FILES_URL:-}
+      LOG_FORMAT: ${LOG_FORMAT:-}
     volumes:
       - ./bundles:/app/bundles:ro
     init: true
@@ -64,6 +66,7 @@ services:
       MCP_SESSIONS_AFTER: ${MCP_SESSIONS_AFTER:-}
       MCP_ACCESS_MINUTES: ${MCP_ACCESS_MINUTES:-}
       MCP_REDIRECT_URIS: ${MCP_REDIRECT_URIS:-}
+      LOG_FORMAT: ${LOG_FORMAT:-}
     depends_on:
       assets:
         condition: service_healthy

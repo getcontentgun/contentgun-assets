@@ -10,8 +10,9 @@ from app.errors import register_exception_handlers
 from app.fetching import RemoteImages
 from app.files import Files, configured_files
 from app.images import verify_xml_parser
+from app.logs import configure_logging
 from app.reloading import Reloader, service_reloader
-from app.request_id import RequestIdMiddleware, configure_logging
+from app.request_id import RequestIdMiddleware
 from app.routers import admin, debug, document, health, outputs, render, templates, uploads
 from app.tenants import TenantDirectory
 
@@ -56,7 +57,7 @@ def create_app(
     """The service. Without tenants, they come from the settings, and with storage and no
     BUNDLES_DIR their bundles come from the bucket; without files, the storage of the settings;
     without remote, images and icons are fetched from the network through the system resolver."""
-    configure_logging()
+    configure_logging(settings.log_format)
     verify_xml_parser()
 
     if files is None:

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import app
+import remote_server
 from tests.mcp_remote import (
     ADDRESS,
     LEGACY,
@@ -29,6 +30,7 @@ REMOTE = {
     "errors",
     "login",
     "login_pages",
+    "logs",
     "mailer",
     "oauth",
     "preview",
@@ -189,6 +191,23 @@ async def test_a_whole_sign_in_leaves_no_secret_in_the_log(caplog):
         for value in secrets_seen:
             assert value not in line, f"{record.name} logged a secret: {line}"
     assert any("t…@acme.example" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.parametrize("log_format", ["text", "json"])
+def test_main_runs_uvicorn_without_access_log(monkeypatch, log_format):
+    started = {}
+    config = remote_config(log_format=log_format)
+    monkeypatch.setattr(remote_server, "load_remote_config", lambda: config)
+    monkeypatch.setattr(
+        remote_server, "configure_logging", lambda chosen: started.update(chosen=chosen)
+    )
+    monkeypatch.setattr(
+        remote_server.uvicorn, "run", lambda app, **settings: started.update(settings)
+    )
+    remote_server.main([])
+    assert started["chosen"] == log_format
+    assert started["access_log"] is False
+    assert (started["log_config"] is None) is (log_format == "json")
 
 
 def test_the_version_equals_the_one_of_the_service():

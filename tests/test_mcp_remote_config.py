@@ -52,6 +52,18 @@ def test_a_minimal_environment_gives_the_defaults():
     assert config.timeout_s == 30.0
     assert config.sessions_after is None
     assert config.redirect_uris == CLAUDE_CALLBACKS
+    assert config.log_format == "text"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("json", "json"), (" JSON ", "json"), ("", "text")]
+)
+def test_the_log_format_is_text_or_json(value, expected):
+    assert load(LOG_FORMAT=value).log_format == expected
+
+
+def test_any_other_log_format_stops_the_start():
+    assert refused(LOG_FORMAT="xml") == "LOG_FORMAT must be text or json."
 
 
 @pytest.mark.parametrize(

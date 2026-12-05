@@ -23,6 +23,7 @@ CLAUDE_CALLBACKS = (
     "https://claude.com/api/mcp/auth_callback",
 )
 SMTP_PORTS = {"starttls": 587, "tls": 465}
+LOG_FORMATS = ("text", "json")
 CONSOLE_SENDER = "ContentGun <sign-in@contentgun.invalid>"
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 
@@ -52,6 +53,7 @@ class RemoteConfig:
     redirect_uris: tuple[str, ...]
     imprint_url: str | None
     privacy_url: str | None
+    log_format: str = "text"
 
     @property
     def resource_url(self) -> str:
@@ -265,6 +267,10 @@ def load_remote_config(environ: Mapping[str, str] = os.environ) -> RemoteConfig:
         value = _value(environ, name)
         links[name] = _http_url(value, name, "https://contentgun.de/impressum") if value else None
 
+    log_format = _value(environ, "LOG_FORMAT").lower() or LOG_FORMATS[0]
+    if log_format not in LOG_FORMATS:
+        raise ConfigError("LOG_FORMAT must be text or json.")
+
     return RemoteConfig(
         public_url=public_url,
         secret=secret,
@@ -280,4 +286,5 @@ def load_remote_config(environ: Mapping[str, str] = os.environ) -> RemoteConfig:
         redirect_uris=redirect_uris,
         imprint_url=links["MCP_IMPRINT_URL"],
         privacy_url=links["MCP_PRIVACY_URL"],
+        log_format=log_format,
     )

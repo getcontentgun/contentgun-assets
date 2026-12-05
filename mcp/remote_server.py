@@ -19,6 +19,7 @@ from pydantic import Field
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from uvicorn.config import LOGGING_CONFIG
 
 from accounts import Accounts
 from cards import (
@@ -44,6 +45,7 @@ from client import AssetsClient
 from errors import AssetsError, ConfigError
 from login import Logins
 from login_pages import add_login_routes
+from logs import configure_logging
 from mailer import Mailer, mailer_for
 from oauth import REQUIRED_SCOPE, SCOPES, Provider
 from remote_config import RemoteConfig, load_remote_config
@@ -411,13 +413,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     arguments = parser.parse_args(argv)
-    logging.basicConfig(
-        stream=sys.stderr,
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
     try:
         config = load_remote_config()
+        configure_logging(config.log_format)
         app = build_app(config)
     except ConfigError as exc:
         sys.exit(f"contentgun MCP server: {exc}")
@@ -432,6 +430,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         host=arguments.host,
         port=arguments.port,
         log_level="info",
+        # Without a config of its own uvicorn adds no handler, so its lines reach the JSON one.
+        log_config=None if config.log_format == "json" else LOGGING_CONFIG,
         # The access log would show query strings, and the sign-in carries its id in one.
         access_log=False,
         # Claude holds one request open for minutes; a deploy must not wait for it.

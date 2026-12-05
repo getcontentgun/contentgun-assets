@@ -27,6 +27,7 @@ os.environ["BUNDLES_DIR"] = ""
 os.environ["DEBUG_ROUTES"] = "true"
 os.environ["STRICT_FONTS"] = "true"
 os.environ["DEFAULT_TEMPLATE"] = CARD
+os.environ["LOG_FORMAT"] = "text"
 for variable in (
     "S3_ENDPOINT",
     "S3_REGION",

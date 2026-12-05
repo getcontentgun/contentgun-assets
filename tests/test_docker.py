@@ -47,6 +47,13 @@ def test_the_service_runs_as_the_unprivileged_user():
     assert re.search(r"^USER pwuser$", DOCKERFILE, re.M)
 
 
+def test_the_service_runs_without_access_log():
+    # Every access line names a path, and those of uploads and results are URLs handed out.
+    start = re.search(r"^CMD \[(.*)\]$", DOCKERFILE, re.M)
+    assert start is not None
+    assert '"--no-access-log"' in start.group(1)
+
+
 def service(name: str) -> str:
     """The block of one service in compose.dev.yaml, up to the next one."""
     match = re.search(rf"^  {name}:\n(.*?)(?=^  \S|^\S|\Z)", COMPOSE, re.M | re.S)

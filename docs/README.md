@@ -41,4 +41,5 @@ both with JSON instead for `"output": "url"`, `/o/…` with the stored file, and
 with HTML or the sample files. Every other response is JSON.
 
 Every response carries an `X-Request-Id` header, and the same id appears in the server log lines
-for that request.
+for that request. The log lines, as text or as JSON with `LOG_FORMAT=json`, are described in
+[events/README.md](events/README.md).
