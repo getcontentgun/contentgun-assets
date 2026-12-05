@@ -6,7 +6,7 @@ template.
 
 ## Terms
 
-- **Tenant:** a customer of the service, with its keys, its email addresses and the folder of its bundles.
+- **Tenant:** a customer of the service, with its keys, its email addresses and domains, and the folder of its bundles.
 - **Built-in bundle:** a bundle in `bundles/` of this repository. It ships with the service and with the Docker image, and every tenant can use it unless its bundle list leaves it out. Today that is `demo`.
 - **Bundle of a tenant:** a bundle in the folder of a tenant under `BUNDLES_DIR`. Only that tenant can use it.
 
@@ -27,7 +27,8 @@ repository shows the form:
 ```
 [tenants.acme]
 api_keys = ["sha256:3f0a…"]
-emails = ["team@acme.example"]
+emails = ["freelancer@mail.example"]
+domains = ["acme.example"]
 
 [tenants.studio]
 api_keys = ["sha256:9c41…", "sha256:07be…"]
@@ -40,6 +41,7 @@ default_template = "studio-cards/card"
 | table name | yes | The name of the tenant and of its folder in `BUNDLES_DIR`, following the naming rule of bundles, `^[a-z0-9][a-z0-9-]*$` |
 | `api_keys` | no | The hashes of its keys, see [Keys](#keys). A tenant without keys is reachable through the internal key only |
 | `emails` | no | Email addresses of the tenant, kept in lower case. The service only checks their form and that no two tenants share one; the [remote MCP server](../mcp/remote.md) signs people in with them |
+| `domains` | no | Mail domains of the tenant, such as `acme.example`, kept in lower case: every address of such a domain may sign in through the [remote MCP server](../mcp/remote.md), but none of its subdomains. An address in `emails` of another tenant still belongs to that tenant. The service only checks their form and that no two tenants share one |
 | `bundles` | no | The bundles the tenant may use, its own and built-in ones by name. Without the key it may use all of them |
 | `default_template` | no | The template id a request without `template` gets. Without the key, `DEFAULT_TEMPLATE` |
 
@@ -119,8 +121,8 @@ start.
 
 `INTERNAL_KEY` is the key of a service that acts for every tenant: the
 [remote MCP server](../mcp/remote.md), which signs people in and then renders for their tenant.
-It reads the `emails` of the same tenants file to know who may sign in, and sends the key with
-the tenant's name in a header:
+It reads the `emails` and `domains` of the same tenants file to know who may sign in, and sends
+the key with the tenant's name in a header:
 
 ```
 Authorization: Bearer <INTERNAL_KEY>
@@ -155,6 +157,7 @@ fault:
 - a tenant name breaks the naming rule, a tenant is no table or has an unknown key
 - an entry in `api_keys` is no `sha256:` hash, or a hash appears twice, in one tenant or in two
 - an email address is malformed or belongs to two tenants
+- a domain is malformed or belongs to two tenants; an address under the domain of a tenant may still be listed, at that tenant or another one
 - `bundles` is empty or names a bundle that is neither the tenant's own nor built in
 - a tenant has no default template it can use
 - `INTERNAL_KEY` is shorter than 32 characters or is a key of a tenant

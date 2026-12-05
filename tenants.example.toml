@@ -7,10 +7,15 @@
 #
 # api_keys holds hashes, never keys. Create a key and its hash with: python3 scripts/new_api_key.py
 # The entries below are placeholders and stop the start until they are replaced.
+#
+# emails and domains decide who may sign in through claude.ai: each address in emails, and every
+# address of a domain in domains. An address in emails belongs to its tenant even under the domain
+# of another one.
 
 [tenants.acme]
 api_keys = ["sha256:<replace with a hash from scripts/new_api_key.py>"]
-emails = ["team@acme.example"]
+emails = ["freelancer@mail.example"]
+domains = ["acme.example"]
 
 [tenants.studio]
 api_keys = ["sha256:<replace with a hash from scripts/new_api_key.py>"]

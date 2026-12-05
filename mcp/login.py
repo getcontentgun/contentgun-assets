@@ -22,6 +22,7 @@ REFERENCE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 REFERENCE_LENGTH = 4
 DAY_SECONDS = 24 * 3600
 ADDRESS_LIMITS = ((3, 15 * 60), (10, DAY_SECONDS))
+DOMAIN_LIMIT = (20, DAY_SECONDS)
 GLOBAL_LIMIT = (30, 60)
 CLAUDE_HOSTS = ("claude.ai", "claude.com")
 
@@ -39,6 +40,7 @@ class Login:
     reference: str
     address: str | None = None
     tenant: str | None = None
+    domain: str | None = None
     code: str | None = None
     submits: int = 0
     attempts: int = 0
@@ -84,6 +86,7 @@ class Logins:
         self._pending: dict[str, Login] = {}
         self._sent: dict[str, deque[float]] = {}
         self._recent: deque[float] = deque()
+        self._open: dict[str, list[tuple[float, str]]] = {}
 
     def start(self, client_id: str, params: AuthorizationParams) -> Login:
         now = self._clock()
@@ -118,24 +121,28 @@ class Logins:
         login.submits += 1
         login.address = address
         login.tenant = None
+        login.domain = None
         login.code = None
-        tenant = self._accounts.tenant_of(address)
-        if tenant is None:
+        account = self._accounts.find(address)
+        if account is None:
             return None
         now = self._clock()
-        if not self._may_send(address, now):
+        reason = self._held_back(address, account.domain, now)
+        if reason is not None:
             logger.warning(
-                "Held back a sign-in code for %s of tenant %s: too many codes went out.",
+                "Held back a sign-in code for %s of tenant %s: %s.",
                 mask(address),
-                tenant,
+                account.tenant,
+                reason,
             )
             return None
-        self._note_sent(address, now)
-        login.tenant = tenant
+        self._note_sent(address, account.domain, now)
+        login.tenant = account.tenant
+        login.domain = account.domain
         login.code = "".join(secrets.choice("0123456789") for _ in range(CODE_DIGITS))
         return Outgoing(
             address=address,
-            tenant=tenant,
+            tenant=account.tenant,
             code=login.code,
             reference=login.reference,
             expires=login.expires,
@@ -150,6 +157,7 @@ class Logins:
         expected = login.code or "-" * CODE_DIGITS
         matches = hmac.compare_digest(candidate.encode(), expected.encode())
         if matches and self._clock() < login.expires:
+            self._redeem(login)
             return Check.ACCEPTED
         if login.attempts >= MAX_ATTEMPTS:
             self.end(login)
@@ -163,6 +171,12 @@ class Logins:
             address for address, times in self._sent.items() if times[-1] <= now - DAY_SECONDS
         ]:
             del self._sent[address]
+        for domain, codes in list(self._open.items()):
+            left = [(moment, to) for moment, to in codes if moment > now - DOMAIN_LIMIT[1]]
+            if left:
+                self._open[domain] = left
+            else:
+                del self._open[domain]
 
     def _evict(self) -> None:
         txn = next((txn for txn, login in self._pending.items() if login.code is None), None)
@@ -170,21 +184,36 @@ class Logins:
             raise LoginsFull
         del self._pending[txn]
 
-    def _may_send(self, address: str, now: float) -> bool:
+    def _held_back(self, address: str, domain: str | None, now: float) -> str | None:
         count, window = GLOBAL_LIMIT
         while self._recent and self._recent[0] <= now - window:
             self._recent.popleft()
         if len(self._recent) >= count:
-            return False
+            return "too many codes went out for all addresses"
         times = self._sent.get(address, ())
-        return all(
-            sum(1 for moment in times if moment > now - window) < count
+        if any(
+            sum(1 for moment in times if moment > now - window) >= count
             for count, window in ADDRESS_LIMITS
-        )
+        ):
+            return "too many codes went out for this address"
+        if domain is not None:
+            count, window = DOMAIN_LIMIT
+            codes = self._open.get(domain, ())
+            if sum(1 for moment, _ in codes if moment > now - window) >= count:
+                return f"the domain {domain} has {count} codes out that nobody used yet"
+        return None
 
-    def _note_sent(self, address: str, now: float) -> None:
+    def _note_sent(self, address: str, domain: str | None, now: float) -> None:
         times = self._sent.setdefault(address, deque())
         times.append(now)
         while times[0] <= now - DAY_SECONDS:
             times.popleft()
         self._recent.append(now)
+        if domain is not None:
+            self._open.setdefault(domain, []).append((now, address))
+
+    def _redeem(self, login: Login) -> None:
+        """A used code proves a mailbox: its domain gets every code of that address back."""
+        if login.domain in self._open:
+            codes = self._open[login.domain]
+            codes[:] = [(moment, to) for moment, to in codes if to != login.address]

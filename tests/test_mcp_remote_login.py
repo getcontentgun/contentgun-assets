@@ -4,6 +4,7 @@ import re
 import pytest
 
 import login
+from remote_config import RemoteConfig
 from tests.mcp_remote import (
     ADDRESS,
     CALLBACK,
@@ -14,6 +15,7 @@ from tests.mcp_remote import (
     pkce,
     register,
     remote_config,
+    rewrite_tenants,
     running,
     start,
     submit_address,
@@ -23,6 +25,20 @@ from tests.mcp_remote import (
 
 GERMAN = {"Accept-Language": "de-DE,de;q=0.9,en;q=0.8"}
 OTHER = "other@acme.example"
+DOMAIN_TENANTS = {
+    "acme": {"emails": [ADDRESS], "domains": ["acme.example"]},
+    "studio": {"emails": ["hello@studio.example"]},
+}
+
+
+def with_domain(tmp_path) -> RemoteConfig:
+    path = rewrite_tenants(tmp_path / "tenants.toml", DOMAIN_TENANTS)
+    return remote_config(tenants_file=path, emails=())
+
+
+def neutral(text, txn, address):
+    text = text.replace(txn, "TXN").replace(address, "ADDRESS")
+    return re.sub(r"(Reference of this sign-in: )[A-Z2-9]{4}", r"\1REF", text)
 
 
 async def test_the_login_page_names_claude_and_asks_for_the_address():
@@ -121,11 +137,6 @@ async def test_known_unknown_and_held_back_addresses_get_the_same_page():
             response = await submit_address(remote.client, txn)
         pages.append((response.status_code, response.text, txn, ADDRESS))
     assert len(remote.outbox.messages) == 3
-
-    def neutral(text, txn, address):
-        text = text.replace(txn, "TXN").replace(address, "ADDRESS")
-        return re.sub(r"(Reference of this sign-in: )[A-Z2-9]{4}", r"\1REF", text)
-
     shapes = {(status, neutral(text, txn, address)) for status, text, txn, address in pages}
     assert len(shapes) == 1
 
@@ -253,9 +264,9 @@ async def test_the_code_expires_with_the_sign_in():
     assert response.status_code == 410
 
 
-async def ask_for_a_code(remote) -> None:
+async def ask_for_a_code(remote, address: str = ADDRESS) -> None:
     _, _, txn = await start(remote)
-    await submit_address(remote.client, txn)
+    await submit_address(remote.client, txn, address)
 
 
 async def test_an_address_gets_three_mails_in_15_minutes():
@@ -294,6 +305,87 @@ async def test_all_addresses_together_get_at_most_30_mails_a_minute():
         _, _, txn = await start(remote)
         await submit_address(remote.client, txn, addresses[-1])
     assert len(remote.outbox.messages) == 31
+
+
+async def test_any_address_of_an_enabled_domain_gets_a_code(tmp_path):
+    async with running(with_domain(tmp_path)) as remote:
+        _, _, txn = await start(remote)
+        await submit_address(remote.client, txn, "anyone@acme.example")
+        response = await submit_code(remote.client, txn, remote.outbox.code())
+    [message] = remote.outbox.messages
+    assert message["To"] == "anyone@acme.example"
+    assert response.status_code == 303
+
+
+async def test_a_domain_gets_20_unredeemed_codes_a_day(tmp_path):
+    async with running(with_domain(tmp_path)) as remote:
+        first = remote.clock.now
+        for number in range(21):
+            await ask_for_a_code(remote, f"person{number}@acme.example")
+        assert len(remote.outbox.messages) == 20
+        remote.clock.now = first + 24 * 3600 - 1
+        await ask_for_a_code(remote, "late@acme.example")
+        assert len(remote.outbox.messages) == 20
+        remote.clock.now = first + 24 * 3600 + 1
+        await ask_for_a_code(remote, "late@acme.example")
+    assert len(remote.outbox.messages) == 21
+
+
+async def test_a_completed_sign_in_gives_its_codes_back_to_the_domain(tmp_path):
+    async with running(with_domain(tmp_path)) as remote:
+        for number in range(19):
+            await ask_for_a_code(remote, f"person{number}@acme.example")
+        _, _, txn = await start(remote)
+        await submit_address(remote.client, txn, "anyone@acme.example")
+        await submit_code(remote.client, txn, remote.outbox.code())
+        await ask_for_a_code(remote, "next@acme.example")
+        await ask_for_a_code(remote, "last@acme.example")
+    assert [message["To"] for message in remote.outbox.messages[-2:]] == [
+        "anyone@acme.example",
+        "next@acme.example",
+    ]
+
+
+async def test_a_listed_address_neither_counts_for_nor_waits_on_its_domain(tmp_path):
+    async with running(with_domain(tmp_path)) as remote:
+        await ask_for_a_code(remote)
+        for number in range(20):
+            await ask_for_a_code(remote, f"person{number}@acme.example")
+        await ask_for_a_code(remote)
+    assert len(remote.outbox.messages) == 22
+    assert remote.outbox.messages[-1]["To"] == ADDRESS
+
+
+async def test_a_full_domain_leaves_the_other_tenants_their_codes(tmp_path):
+    async with running(with_domain(tmp_path)) as remote:
+        for number in range(40):
+            await ask_for_a_code(remote, f"person{number}@acme.example")
+        await ask_for_a_code(remote, "hello@studio.example")
+    assert len(remote.outbox.messages) == 21
+    assert remote.outbox.messages[-1]["To"] == "hello@studio.example"
+
+
+async def test_a_full_domain_gets_the_same_page_and_a_log_line_that_names_the_limit(
+    tmp_path, caplog
+):
+    async with running(with_domain(tmp_path)) as remote:
+        _, _, txn = await start(remote)
+        sent = await submit_address(remote.client, txn, "first@acme.example")
+        for number in range(19):
+            await ask_for_a_code(remote, f"person{number}@acme.example")
+        _, _, late_txn = await start(remote)
+        with caplog.at_level(logging.WARNING):
+            late = await submit_address(remote.client, late_txn, "late@acme.example")
+    assert len(remote.outbox.messages) == 20
+    assert late.status_code == sent.status_code == 200
+    assert neutral(late.text, late_txn, "late@acme.example") == neutral(
+        sent.text, txn, "first@acme.example"
+    )
+    [record] = [record for record in caplog.records if "Held back" in record.getMessage()]
+    assert record.getMessage() == (
+        "Held back a sign-in code for l…@acme.example of tenant acme: the domain acme.example "
+        "has 20 codes out that nobody used yet."
+    )
 
 
 async def test_a_failed_mail_changes_nothing_on_the_page_and_is_logged_plainly(caplog):

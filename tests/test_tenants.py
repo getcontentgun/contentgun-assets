@@ -132,6 +132,11 @@ def test_email_addresses_are_kept_in_lower_case(tmp_path):
     assert tenants_for(tenants_file=path).get(ACME).emails == ("team@acme.example",)
 
 
+def test_domains_are_kept_in_lower_case(tmp_path):
+    path = tenants_file(tmp_path, {ACME: {"domains": [" Acme.Example "]}})
+    assert tenants_for(tenants_file=path).get(ACME).domains == ("acme.example",)
+
+
 def test_a_tenant_without_keys_has_no_way_in_but_the_internal_key(tmp_path):
     path = tenants_file(tmp_path, {ACME: {}})
     assert tenants_for(tenants_file=path).has_keys is False
@@ -151,6 +156,10 @@ def test_a_tenant_without_keys_has_no_way_in_but_the_internal_key(tmp_path):
         ('[tenants.acme]\napi_keys = "x"\n', "Tenant 'acme' must list its api_keys as strings."),
         ("[tenants.acme]\nemails = [1]\n", "Tenant 'acme' must list its emails as strings."),
         ('[tenants.acme]\nemails = ["acme"]\n', "has the email address 'acme', which is not one."),
+        (
+            '[tenants.acme]\ndomains = "acme.example"\n',
+            "Tenant 'acme' must list its domains as strings.",
+        ),
         ("[tenants.acme]\nbundles = []\n", "Tenant 'acme' lists no bundle in bundles."),
         (
             '[tenants.acme]\nbundles = ["nope"]\n',
@@ -176,6 +185,7 @@ def test_a_tenant_without_keys_has_no_way_in_but_the_internal_key(tmp_path):
         "api_keys no list",
         "emails no strings",
         "email",
+        "domains no list",
         "empty bundle list",
         "unknown bundle",
         "default no string",
@@ -228,6 +238,57 @@ def test_an_email_address_of_two_tenants_stops_the_start(tmp_path):
     assert refusal(tenants_file=path) == (
         f"{path}: Tenant 'studio' shares the email address 'Team@Example.com' with tenant 'acme'."
     )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "acme",
+        "@acme.example",
+        "*.acme.example",
+        "team@acme.example",
+        "acme.example.",
+        "-acme.example",
+        "münchen.example",
+        "acme example",
+    ],
+)
+def test_an_entry_in_domains_that_is_no_domain_stops_the_start_unshown(tmp_path, entry):
+    path = tenants_file(tmp_path, {ACME: {"domains": [entry]}})
+    assert refusal(tenants_file=path) == (
+        f"{path}: Tenant 'acme' has an entry in domains that is no domain name such as "
+        "'acme.example'. Write the name alone, without @, and a name with non-ASCII letters in "
+        "its xn-- form."
+    )
+
+
+def test_a_domain_listed_twice_stops_the_start(tmp_path):
+    path = tenants_file(tmp_path, {ACME: {"domains": ["acme.example", "ACME.example"]}})
+    assert refusal(tenants_file=path) == (
+        f"{path}: Tenant 'acme' lists the domain 'acme.example' twice."
+    )
+
+
+def test_a_domain_of_two_tenants_stops_the_start(tmp_path):
+    path = tenants_file(
+        tmp_path, {ACME: {"domains": ["acme.example"]}, STUDIO: {"domains": ["Acme.example"]}}
+    )
+    assert refusal(tenants_file=path) == (
+        f"{path}: Tenant 'studio' shares the domain 'acme.example' with tenant 'acme'."
+    )
+
+
+def test_an_address_may_be_listed_under_the_domain_of_its_own_or_another_tenant(tmp_path):
+    path = tenants_file(
+        tmp_path,
+        {
+            ACME: {"emails": ["team@acme.example"], "domains": ["acme.example"]},
+            STUDIO: {"emails": ["max@acme.example"]},
+        },
+    )
+    directory = tenants_for(tenants_file=path)
+    assert directory.get(ACME).domains == ("acme.example",)
+    assert directory.get(STUDIO).emails == ("max@acme.example",)
 
 
 def test_a_tenant_that_cannot_use_default_template_needs_one_of_its_own(tmp_path):

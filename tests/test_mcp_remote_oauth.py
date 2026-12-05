@@ -408,6 +408,58 @@ async def test_an_address_moved_to_another_tenant_has_to_sign_in_again(tmp_path)
     assert result["structuredContent"]["tenant"] == "studio"
 
 
+async def test_an_address_of_a_domain_signs_in_for_the_tenant_of_the_domain(tmp_path):
+    path = rewrite_tenants(tmp_path / "tenants.toml", {"acme": {"domains": ["acme.example"]}})
+    async with running(remote_config(tenants_file=path, emails=())) as remote:
+        signed_in = await sign_in(remote, "anyone@acme.example")
+        result = await tool(remote.client, signed_in.access, "whoami")
+    assert result["structuredContent"]["email"] == "anyone@acme.example"
+    assert result["structuredContent"]["tenant"] == "acme"
+
+
+async def test_a_domain_taken_out_signs_out_its_people_but_not_the_listed_ones(tmp_path):
+    tenants = {"acme": {"emails": [ADDRESS], "domains": ["acme.example"]}}
+    path = rewrite_tenants(tmp_path / "tenants.toml", tenants)
+    async with running(remote_config(tenants_file=path, emails=())) as remote:
+        listed = await sign_in(remote)
+        covered = await sign_in(remote, "anyone@acme.example")
+        rewrite_tenants(path, {"acme": {"emails": [ADDRESS]}})
+        statuses = [await tool_status(remote, signed.access) for signed in (listed, covered)]
+        renewed = await refresh(remote.client, covered.registered, covered.tokens["refresh_token"])
+    assert statuses == [200, 401]
+    assert renewed.json()["error"] == "invalid_grant"
+
+
+async def test_a_domain_moved_to_another_tenant_has_to_sign_in_again(tmp_path):
+    path = rewrite_tenants(tmp_path / "tenants.toml", {"acme": {"domains": ["acme.example"]}})
+    async with running(remote_config(tenants_file=path, emails=())) as remote:
+        signed_in = await sign_in(remote, "anyone@acme.example")
+        rewrite_tenants(path, {"studio": {"domains": ["acme.example"]}})
+        status = await tool_status(remote, signed_in.access)
+        again = await sign_in(remote, "anyone@acme.example")
+        result = await tool(remote.client, again.access, "whoami")
+    assert status == 401
+    assert result["structuredContent"]["tenant"] == "studio"
+
+
+async def test_an_address_listed_by_another_tenant_leaves_its_domain_and_falls_back(tmp_path):
+    domain_only = {"acme": {"domains": ["acme.example"]}}
+    path = rewrite_tenants(tmp_path / "tenants.toml", domain_only)
+    async with running(remote_config(tenants_file=path, emails=())) as remote:
+        first = await sign_in(remote, "max@acme.example")
+        rewrite_tenants(path, domain_only | {"studio": {"emails": ["max@acme.example"]}})
+        moved = await tool_status(remote, first.access)
+        second = await sign_in(remote, "max@acme.example")
+        listed = await tool(remote.client, second.access, "whoami")
+        rewrite_tenants(path, domain_only)
+        back = await tool_status(remote, second.access)
+        third = await sign_in(remote, "max@acme.example")
+        covered = await tool(remote.client, third.access, "whoami")
+    assert moved == back == 401
+    assert listed["structuredContent"]["tenant"] == "studio"
+    assert covered["structuredContent"]["tenant"] == "acme"
+
+
 async def test_an_address_removed_between_code_and_token_gets_no_token(tmp_path):
     path = rewrite_tenants(tmp_path / "tenants.toml", {"acme": {"emails": [ADDRESS]}})
     async with running(remote_config(tenants_file=path, emails=())) as remote:

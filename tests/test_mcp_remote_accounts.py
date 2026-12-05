@@ -3,7 +3,8 @@ import os
 
 import pytest
 
-from accounts import Accounts, is_address, mask, read_tenants_file
+from accounts import DOMAIN, Account, Accounts, Owners, is_address, mask, read_tenants_file
+from app.tenants import DOMAIN as SERVICE_DOMAIN
 from errors import ConfigError
 from tests.conftest import key_hash, tenants_for, write_tenants_file
 from tests.mcp_remote import rewrite_tenants
@@ -12,8 +13,13 @@ TENANTS = {
     "acme": {
         "api_keys": [key_hash("acme-key")],
         "emails": [" Team@Acme.example ", "ops@acme.example"],
+        "domains": [" Acme.Example "],
     },
-    "studio": {"api_keys": [key_hash("studio-key")], "emails": ["hello@studio.example"]},
+    "studio": {
+        "api_keys": [key_hash("studio-key")],
+        "emails": ["hello@studio.example", "max@acme.example"],
+        "domains": ["studio.example"],
+    },
     "solo": {"api_keys": [key_hash("solo-key")]},
 }
 
@@ -25,13 +31,60 @@ def tenants_file(tmp_path, tenants=None):
 def test_the_service_and_the_server_read_a_tenants_file_alike(tmp_path):
     path = tenants_file(tmp_path)
     directory = tenants_for(tenants_file=path)
-    expected = {address: tenant.name for tenant in directory.tenants for address in tenant.emails}
-    assert read_tenants_file(path) == expected
-    assert expected == {
-        "team@acme.example": "acme",
-        "ops@acme.example": "acme",
-        "hello@studio.example": "studio",
+    owners = read_tenants_file(path)
+    assert owners.addresses == {
+        address: tenant.name for tenant in directory.tenants for address in tenant.emails
     }
+    assert owners.domains == {
+        domain: tenant.name for tenant in directory.tenants for domain in tenant.domains
+    }
+    assert owners == Owners(
+        addresses={
+            "team@acme.example": "acme",
+            "ops@acme.example": "acme",
+            "hello@studio.example": "studio",
+            "max@acme.example": "studio",
+        },
+        domains={"acme.example": "acme", "studio.example": "studio"},
+    )
+
+
+def test_both_parsers_spell_a_domain_alike():
+    assert DOMAIN.pattern == SERVICE_DOMAIN.pattern
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ("acme.example", "acme.example"),
+        (" Sub.Acme.Example ", "sub.acme.example"),
+        ("xn--mnchen-3ya.example", "xn--mnchen-3ya.example"),
+        ("1-2.example", "1-2.example"),
+        ("acme", None),
+        ("@acme.example", None),
+        ("*.acme.example", None),
+        ("team@acme.example", None),
+        ("acme.example.", None),
+        (".acme.example", None),
+        ("acme..example", None),
+        ("-acme.example", None),
+        ("acme-.example", None),
+        ("münchen.example", None),
+        ("acme example", None),
+        ("", None),
+    ],
+)
+def test_the_service_and_the_server_take_and_refuse_the_same_domains(tmp_path, entry, expected):
+    path = tenants_file(tmp_path, {"acme": {"domains": [entry]}})
+    try:
+        service = tenants_for(tenants_file=path).get("acme").domains
+    except RuntimeError:
+        service = ()
+    try:
+        server = tuple(read_tenants_file(path).domains)
+    except ConfigError:
+        server = ()
+    assert service == server == ((expected,) if expected else ())
 
 
 @pytest.mark.parametrize(
@@ -45,6 +98,13 @@ def test_the_service_and_the_server_read_a_tenants_file_alike(tmp_path):
             "shares an email address with tenant 'acme'",
         ),
         ({"Acme": {"emails": ["a@b.example"]}}, "The tenant name 'Acme'"),
+        ({"acme": {"domains": "b.example"}}, "must list its domains as strings"),
+        ({"acme": {"domains": ["a@b.example"]}}, "no domain name (entry 1)"),
+        ({"acme": {"domains": ["b.example", "B.example"]}}, "lists the domain 'b.example' twice"),
+        (
+            {"acme": {"domains": ["b.example"]}, "studio": {"domains": ["b.example"]}},
+            "shares the domain 'b.example' with tenant 'acme'",
+        ),
     ],
 )
 def test_an_invalid_tenants_file_is_refused_without_naming_an_address(tmp_path, tenants, expected):
@@ -75,6 +135,46 @@ def test_the_short_form_maps_every_address_to_default():
     accounts = Accounts.from_addresses(["a@b.example", "c@d.example"])
     assert accounts.tenant_of("c@d.example") == "default"
     assert accounts.tenant_of("x@y.example") is None
+    assert accounts.tenant_of("x@d.example") is None
+
+
+def test_a_listed_address_wins_over_a_domain(tmp_path):
+    accounts = Accounts.from_file(tenants_file(tmp_path))
+    assert accounts.find("max@acme.example") == Account("studio")
+    assert accounts.find("team@acme.example") == Account("acme")
+    assert accounts.find("anyone@acme.example") == Account("acme", "acme.example")
+    assert accounts.tenant_of("anyone@acme.example") == "acme"
+
+
+def test_an_alias_of_a_listed_address_belongs_to_the_domain(tmp_path):
+    accounts = Accounts.from_file(tenants_file(tmp_path))
+    assert accounts.find("max+cards@acme.example") == Account("acme", "acme.example")
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "anyone@sub.acme.example",
+        "anyone@notacme.example",
+        "anyone@acme.example.evil.example",
+        "jürgen@acme.example",
+        "@acme.example",
+        "acme.example",
+        "",
+    ],
+)
+def test_a_domain_takes_no_subdomain_no_lookalike_and_no_refused_address(tmp_path, address):
+    accounts = Accounts.from_file(tenants_file(tmp_path))
+    assert accounts.find(address) is None
+
+
+def test_the_domains_are_named_in_the_log_when_the_file_is_read(tmp_path, caplog):
+    with caplog.at_level(logging.INFO):
+        Accounts.from_file(tenants_file(tmp_path))
+    lines = [record.getMessage() for record in caplog.records]
+    assert any("Read 4 addresses and 2 domains of 2 tenants from " in line for line in lines)
+    assert "Addresses of acme.example may sign in for tenant acme." in lines
+    assert "Addresses of studio.example may sign in for tenant studio." in lines
 
 
 def test_a_changed_file_applies_at_the_next_lookup(tmp_path):
@@ -84,6 +184,7 @@ def test_a_changed_file_applies_at_the_next_lookup(tmp_path):
     rewrite_tenants(path, {"acme": {"emails": ["hello@studio.example"]}})
     assert accounts.tenant_of("hello@studio.example") == "acme"
     assert accounts.tenant_of("team@acme.example") is None
+    assert accounts.tenant_of("anyone@acme.example") is None
 
 
 def test_an_invalid_change_keeps_the_addresses_read_before(tmp_path, caplog):

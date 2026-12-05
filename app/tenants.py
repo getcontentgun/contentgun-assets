@@ -20,9 +20,10 @@ from app.templating import (
 
 SHORT_FORM_TENANT = "default"
 FILE_KEYS = frozenset({"tenants"})
-TENANT_KEYS = frozenset({"api_keys", "emails", "bundles", "default_template"})
+TENANT_KEYS = frozenset({"api_keys", "emails", "domains", "bundles", "default_template"})
 KEY_HASH = re.compile(r"sha256:([0-9a-fA-F]{64})")
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
 MIN_INTERNAL_KEY_LENGTH = 32
 KEY_SCRIPT = "scripts/new_api_key.py"
 
@@ -38,6 +39,7 @@ class Tenant:
     name: str
     key_hashes: tuple[bytes, ...]
     emails: tuple[str, ...]
+    domains: tuple[str, ...]
     registry: TemplateRegistry
 
 
@@ -46,6 +48,7 @@ class _Entry:
     name: str
     key_hashes: tuple[bytes, ...]
     emails: tuple[str, ...]
+    domains: tuple[str, ...]
     bundles: frozenset[str] | None
     default_template: str | None
 
@@ -153,6 +156,7 @@ def _entry(
     raw: object,
     key_owners: dict[bytes, str],
     email_owners: dict[str, str],
+    domain_owners: dict[str, str],
 ) -> _Entry:
     def invalid(problem: str) -> RuntimeError:
         return RuntimeError(f"{path}: Tenant {name!r} {problem}.")
@@ -196,6 +200,23 @@ def _entry(
         email_owners[address] = name
         emails.append(address)
 
+    domains = []
+    for value in _strings(raw.get("domains", []), "domains", invalid):
+        domain = value.strip().lower()
+        if not DOMAIN.fullmatch(domain):
+            # The value is left out of the message: it may be a full address in the wrong key.
+            raise invalid(
+                "has an entry in domains that is no domain name such as 'acme.example'. Write "
+                "the name alone, without @, and a name with non-ASCII letters in its xn-- form"
+            )
+        owner = domain_owners.get(domain)
+        if owner == name:
+            raise invalid(f"lists the domain {domain!r} twice")
+        if owner is not None:
+            raise invalid(f"shares the domain {domain!r} with tenant {owner!r}")
+        domain_owners[domain] = name
+        domains.append(domain)
+
     bundles = None
     if "bundles" in raw:
         listed = _strings(raw["bundles"], "bundles", invalid)
@@ -206,7 +227,7 @@ def _entry(
     default = raw.get("default_template")
     if default is not None and (not isinstance(default, str) or not default.strip()):
         raise invalid("has a default_template that is not a template id")
-    return _Entry(name, tuple(hashes), tuple(emails), bundles, default)
+    return _Entry(name, tuple(hashes), tuple(emails), tuple(domains), bundles, default)
 
 
 def _read_tenants_file(path: Path) -> list[_Entry]:
@@ -227,12 +248,16 @@ def _read_tenants_file(path: Path) -> list[_Entry]:
         )
     key_owners: dict[bytes, str] = {}
     email_owners: dict[str, str] = {}
-    return [_entry(path, name, table[name], key_owners, email_owners) for name in sorted(table)]
+    domain_owners: dict[str, str] = {}
+    return [
+        _entry(path, name, table[name], key_owners, email_owners, domain_owners)
+        for name in sorted(table)
+    ]
 
 
 def _short_form(api_keys: Sequence[str]) -> _Entry:
     digests = tuple(dict.fromkeys(key_digest(key) for key in api_keys))
-    return _Entry(SHORT_FORM_TENANT, digests, (), None, None)
+    return _Entry(SHORT_FORM_TENANT, digests, (), (), None, None)
 
 
 def _tenant_folders(
@@ -353,7 +378,9 @@ def load_tenants(
         folder = folders.get(entry.name)
         own = load_bundles(folder) if folder is not None else {}
         registry = _registry(entry, own, builtin, folder, default_template, tenants_file)
-        tenants[entry.name] = Tenant(entry.name, entry.key_hashes, entry.emails, registry)
+        tenants[entry.name] = Tenant(
+            entry.name, entry.key_hashes, entry.emails, entry.domains, registry
+        )
 
     internal_digest = None
     internal_key = internal_key.strip()

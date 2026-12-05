@@ -1,7 +1,8 @@
 import logging
 import re
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 from errors import ConfigError
@@ -12,11 +13,10 @@ SHORT_FORM_TENANT = "default"
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 # The form app/tenants.py accepts in the tenants file; both must read a file the same way.
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+HOST = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+"
 # The stricter form a typed address must have before it goes anywhere near a mail header.
-ADDRESS = re.compile(
-    r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+"
-    r"@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+"
-)
+ADDRESS = re.compile(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@" + HOST)
+DOMAIN = re.compile(HOST)
 MAX_ADDRESS_LENGTH = 254
 
 
@@ -33,8 +33,33 @@ def mask(address: str) -> str:
     return f"{name[:1]}…@{domain}"
 
 
-def read_tenants_file(path: Path) -> dict[str, str]:
-    """Every address of the tenants file with its tenant. Messages never name an address."""
+@dataclass(frozen=True)
+class Owners:
+    """The tenant of every address and of every domain of a tenants file."""
+
+    addresses: dict[str, str]
+    domains: dict[str, str]
+
+
+@dataclass(frozen=True)
+class Account:
+    """The tenant an address signs in for, and the domain that let it in, which is None for an
+    address the tenants file lists."""
+
+    tenant: str
+    domain: str | None = None
+
+
+def _listed(path: Path, name: str, entry: dict, key: str) -> list[str]:
+    values = entry.get(key, [])
+    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+        raise ConfigError(f"{path}: Tenant {name!r} must list its {key} as strings.")
+    return [normalize(value) for value in values]
+
+
+def read_tenants_file(path: Path) -> Owners:
+    """Every address and every domain of the tenants file with its tenant. Messages never name an
+    address."""
     try:
         with path.open("rb") as handle:
             raw = tomllib.load(handle)
@@ -50,7 +75,8 @@ def read_tenants_file(path: Path) -> dict[str, str]:
         raise ConfigError(
             f"{path}: The tenants file declares no tenant. Add one as [tenants.<name>]."
         )
-    owners: dict[str, str] = {}
+    addresses: dict[str, str] = {}
+    domains: dict[str, str] = {}
     for name in sorted(table):
         entry = table[name]
         if not NAME.fullmatch(name):
@@ -61,17 +87,13 @@ def read_tenants_file(path: Path) -> dict[str, str]:
             raise ConfigError(
                 f"{path}: Tenant {name!r} must be a table, written as [tenants.<name>]."
             )
-        values = entry.get("emails", [])
-        if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
-            raise ConfigError(f"{path}: Tenant {name!r} must list its emails as strings.")
-        for position, value in enumerate(values, start=1):
-            address = normalize(value)
+        for position, address in enumerate(_listed(path, name, entry, "emails"), start=1):
             if not EMAIL.fullmatch(address):
                 raise ConfigError(
                     f"{path}: Tenant {name!r} has an entry in emails that is not an email "
                     f"address (entry {position})."
                 )
-            owner = owners.get(address)
+            owner = addresses.get(address)
             if owner == name:
                 raise ConfigError(
                     f"{path}: Tenant {name!r} lists an email address twice (entry {position})."
@@ -81,8 +103,22 @@ def read_tenants_file(path: Path) -> dict[str, str]:
                     f"{path}: Tenant {name!r} shares an email address with tenant {owner!r} "
                     f"(entry {position})."
                 )
-            owners[address] = name
-    return owners
+            addresses[address] = name
+        for position, domain in enumerate(_listed(path, name, entry, "domains"), start=1):
+            if not DOMAIN.fullmatch(domain):
+                raise ConfigError(
+                    f"{path}: Tenant {name!r} has an entry in domains that is no domain name "
+                    f"(entry {position})."
+                )
+            owner = domains.get(domain)
+            if owner == name:
+                raise ConfigError(f"{path}: Tenant {name!r} lists the domain {domain!r} twice.")
+            if owner is not None:
+                raise ConfigError(
+                    f"{path}: Tenant {name!r} shares the domain {domain!r} with tenant {owner!r}."
+                )
+            domains[domain] = name
+    return Owners(addresses, domains)
 
 
 def _stamp(path: Path) -> tuple[int, int, int] | None:
@@ -93,8 +129,8 @@ def _stamp(path: Path) -> tuple[int, int, int] | None:
     return status.st_mtime_ns, status.st_size, status.st_ino
 
 
-def _warn_unreachable(mapping: Mapping[str, str]) -> None:
-    for address, tenant in mapping.items():
+def _report(owners: Owners, path: Path) -> None:
+    for address, tenant in owners.addresses.items():
         if not is_address(address):
             logger.warning(
                 "Tenant %s has the address %s, which the sign-in does not accept: it takes "
@@ -102,14 +138,24 @@ def _warn_unreachable(mapping: Mapping[str, str]) -> None:
                 tenant,
                 mask(address),
             )
+    logger.info(
+        "Read %d addresses and %d domains of %d tenants from %s.",
+        len(owners.addresses),
+        len(owners.domains),
+        len({*owners.addresses.values(), *owners.domains.values()}),
+        path,
+    )
+    for domain, tenant in sorted(owners.domains.items()):
+        logger.info("Addresses of %s may sign in for tenant %s.", domain, tenant)
 
 
 class Accounts:
-    """Maps an email address to its tenant. A tenants file is read again when it changes; a
-    changed file that is invalid or gone leaves the addresses read before in use."""
+    """Maps an email address to its tenant: the tenant that lists the address, or else the one
+    that enables its domain. A tenants file is read again when it changes; a changed file that is
+    invalid or gone leaves what was read before in use."""
 
-    def __init__(self, mapping: Mapping[str, str], path: Path | None = None):
-        self._mapping = dict(mapping)
+    def __init__(self, owners: Owners, path: Path | None = None):
+        self._owners = owners
         self._path = path
         self._stamp = None if path is None else _stamp(path)
 
@@ -118,16 +164,27 @@ class Accounts:
         stamp = _stamp(path)
         accounts = cls(read_tenants_file(path), path)
         accounts._stamp = stamp
-        _warn_unreachable(accounts._mapping)
+        _report(accounts._owners, path)
         return accounts
 
     @classmethod
     def from_addresses(cls, addresses: Iterable[str]) -> "Accounts":
-        return cls({address: SHORT_FORM_TENANT for address in addresses})
+        return cls(Owners({address: SHORT_FORM_TENANT for address in addresses}, {}))
+
+    def find(self, address: str) -> Account | None:
+        self._refresh()
+        tenant = self._owners.addresses.get(address)
+        if tenant is not None:
+            return Account(tenant)
+        if not is_address(address):
+            return None
+        domain = address.rpartition("@")[2]
+        tenant = self._owners.domains.get(domain)
+        return None if tenant is None else Account(tenant, domain)
 
     def tenant_of(self, address: str) -> str | None:
-        self._refresh()
-        return self._mapping.get(address)
+        account = self.find(address)
+        return None if account is None else account.tenant
 
     def _refresh(self) -> None:
         if self._path is None:
@@ -137,18 +194,14 @@ class Accounts:
             return
         self._stamp = stamp
         if stamp is None:
-            logger.warning("%s is gone; the addresses read before stay in use.", self._path)
+            logger.warning(
+                "%s is gone; the addresses and domains read before stay in use.", self._path
+            )
             return
         try:
-            mapping = read_tenants_file(self._path)
+            owners = read_tenants_file(self._path)
         except ConfigError as exc:
             logger.warning("The tenants file changed and is invalid, so it was not taken: %s", exc)
             return
-        self._mapping = mapping
-        _warn_unreachable(mapping)
-        logger.info(
-            "Read %d addresses of %d tenants from %s.",
-            len(mapping),
-            len(set(mapping.values())),
-            self._path,
-        )
+        self._owners = owners
+        _report(owners, self._path)

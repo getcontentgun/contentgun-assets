@@ -2,8 +2,9 @@
 
 `mcp/remote_server.py` is the MCP server that claude.ai connects to as a custom connector. It
 speaks Streamable HTTP on `/mcp`, is its own OAuth authorization server, and signs people in with
-a code sent to an address in the tenants file. It renders through the service like any other
-client, with `INTERNAL_KEY` and the tenant of the signed-in address in `X-Contentgun-Tenant`.
+a code sent to an address in the tenants file, or to any address of a domain there. It renders
+through the service like any other client, with `INTERNAL_KEY` and the tenant of the signed-in
+address in `X-Contentgun-Tenant`.
 
 The local server in [README.md](README.md) shares the folder and stays as it is: it runs on a Mac
 for the Claude desktop app and writes files there.
@@ -106,15 +107,26 @@ until they expire.
 
 An address may sign in when it belongs to a tenant:
 
-- **With a tenants file** (`TENANTS_FILE`): the `emails` of each tenant, the same file the
-  service reads, see [../tenants/README.md](../tenants/README.md). The server reads it again
-  when it changes; a changed file that is invalid or gone leaves the addresses read before in use
-  and logs a warning.
+- **With a tenants file** (`TENANTS_FILE`): the `emails` of each tenant, and every address of
+  the `domains` of each tenant, from the same file the service reads, see
+  [../tenants/README.md](../tenants/README.md). The server reads it again when it changes; a
+  changed file that is invalid or gone leaves the addresses and domains read before in use and
+  logs a warning.
 - **Without one** (`MCP_EMAILS`): a comma-separated list of addresses, all of the one tenant
-  `default`, which the service has when it runs with `API_KEYS`.
+  `default`, which the service has when it runs with `API_KEYS`. There are no domains then.
 
 Exactly one of the two must be set. The sign-in takes plain ASCII addresses only; an address in
 the tenants file that does not fit is reported at start, masked, and cannot sign in.
+
+A domain such as `acme.example` lets in every address that ends in `@acme.example`, but none of
+`mail.acme.example`: a subdomain is an entry of its own, and a domain with non-ASCII letters is
+written in its `xn--` form. An address in `emails` belongs to the tenant that lists it, even under
+the domain of another tenant. That holds for the exact address only: while `max@acme.example` is
+listed elsewhere, `max+cards@acme.example` still belongs to the tenant of the domain.
+
+A domain trusts everyone who can read mail at any of its addresses, shared mailboxes, lists and
+forwards included. The domain of a public mail provider would let in everyone with a mailbox
+there, so such a team is listed address by address.
 
 ## Sessions and taking access away
 
@@ -126,10 +138,15 @@ On every request the server checks that the address still belongs to the tenant 
 
 | To | Do |
 |---|---|
-| End one person's access | Remove the address from the tenants file. The next request is refused, and Claude asks for a new sign-in |
-| Move a person to another tenant | Move the address. The old tokens are refused, a new sign-in gets the new tenant |
+| End one person's access | Remove the address from the tenants file. The next request is refused, and Claude asks for a new sign-in. A person who came in through a domain stays in, see below |
+| End the access of a domain | Remove the domain. Everybody who signed in through it is refused at the next request; the addresses in `emails` keep their access |
+| Move a person to another tenant | Move the address, or list it at the other tenant when a domain lets it in. The old tokens are refused, a new sign-in gets the new tenant |
 | Sign everybody out | Set `MCP_SESSIONS_AFTER` to the current time and restart |
 | Invalidate every client and token at once | Change `MCP_SECRET`. Claude then fails with `invalid_client` and needs a reconnect in its connector settings |
+
+A person who came in through a domain cannot be taken out alone: list the people who stay, then
+remove the domain, or sign everybody out with `MCP_SESSIONS_AFTER`. A deleted mailbox gets no new
+code, but a sign-in made before lasts its 90 days.
 
 A single token cannot be revoked, and `/revoke` is off: Claude never calls it.
 
@@ -249,8 +266,10 @@ The server logs to stderr, or with `LOG_FORMAT=json` one JSON object per line to
 form of the service's lines, see [../events/README.md](../events/README.md). It logs
 registrations by the host of their callback, codes sent and held back, completed sign-ins and
 refused renewals with their reason, each with the tenant and the address masked to its first
-letter and domain (`t…@acme.example`). It never logs a token, a code, a client
-secret, `MCP_SECRET` or a full address, and an address that belongs to no tenant not at all.
+letter and domain (`t…@acme.example`). At start and after every change of the tenants file it
+logs how many addresses and domains it read, and each domain with its tenant. It never logs a
+token, a code, a client secret, `MCP_SECRET` or a full address, and an address that belongs to no
+tenant not at all.
 
 ## Limits
 
@@ -258,13 +277,22 @@ secret, `MCP_SECRET` or a full address, and an address that belongs to no tenant
 |---|---|
 | A sign-in in progress | 15 minutes from the start in Claude |
 | Codes per address | 3 in 15 minutes, 10 in 24 hours, for all its sign-ins together |
+| Codes per domain | 20 sent through the domain in 24 hours that nobody used yet; a completed sign-in gives the codes of its address back. Addresses in `emails` do not count and are never held back by it |
 | Codes for all addresses | 30 a minute |
 | Wrong codes | 5 per sign-in; the fifth ends it |
 | Addresses per sign-in | 3 |
 | Sign-ins in progress | 2,000; when full, the oldest one without a code goes |
 | A form | 8 KB |
 
-A code held back by a limit gets the same page as one sent, and the log says so.
+A code held back by a limit gets the same page as one sent, and the log names the limit.
+
+Without the limit per domain, anyone who knows an enabled domain could type made-up addresses of
+it, each with a budget of its own, and send 30 mails a minute into it: enough to flood the
+mailboxes of a customer, bounce thousands of mails through the mail server and hold back the
+codes of every tenant. A used code frees its place, so a team of any size gets through; when
+more than 20 people of a domain ask at the very same moment, the others get their code on a
+second try. Someone who keeps the limit full can still hold back the codes of the domain's
+people who are not listed; listing them takes them out of its reach.
 
 ## Modules
 
@@ -279,7 +307,7 @@ A code held back by a limit gets the same page as one sent, and the log says so.
 | `oauth.py` | The OAuth provider: signed clients, codes and tokens |
 | `login.py` | The sign-ins in progress, the codes and the limits |
 | `login_pages.py` | The sign-in pages, their texts in German and English, and the mail |
-| `accounts.py` | Address to tenant, from the tenants file or `MCP_EMAILS` |
+| `accounts.py` | Address to tenant, by the address or its domain, from the tenants file or `MCP_EMAILS` |
 | `signing.py` | HMAC keys derived per purpose from `MCP_SECRET` and `MCP_PUBLIC_URL` |
 | `mailer.py` | SMTP and the console |
 | `logs.py` | The log lines: text, or JSON with `LOG_FORMAT=json`, in the form of `app/logs.py`, which this folder may not import |
