@@ -164,7 +164,7 @@ def key_hash(key: str) -> str:
     return f"sha256:{hashlib.sha256(key.encode('utf-8')).hexdigest()}"
 
 
-def write_tenants_file(path: Path, tenants: dict[str, dict[str, str | list[str]]]) -> Path:
+def write_tenants_file(path: Path, tenants: dict[str, dict[str, str | bool | list[str]]]) -> Path:
     """A tenants file with one table per tenant. JSON strings are valid TOML strings."""
     lines = []
     for name, table in tenants.items():

@@ -11,11 +11,15 @@
 # emails and domains decide who may sign in through claude.ai: each address in emails, and every
 # address of a domain in domains. An address in emails belongs to its tenant even under the domain
 # of another one.
+#
+# transcribe = true lets the tenant use contentgun-transcribe, through the API and through the
+# remote MCP server. This service only checks the value.
 
 [tenants.acme]
 api_keys = ["sha256:<replace with a hash from scripts/new_api_key.py>"]
 emails = ["freelancer@mail.example"]
 domains = ["acme.example"]
+transcribe = true
 
 [tenants.studio]
 api_keys = ["sha256:<replace with a hash from scripts/new_api_key.py>"]

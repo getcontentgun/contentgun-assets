@@ -29,6 +29,7 @@ repository shows the form:
 api_keys = ["sha256:3f0a…"]
 emails = ["freelancer@mail.example"]
 domains = ["acme.example"]
+transcribe = true
 
 [tenants.studio]
 api_keys = ["sha256:9c41…", "sha256:07be…"]
@@ -42,6 +43,7 @@ default_template = "studio-cards/card"
 | `api_keys` | no | The hashes of its keys, see [Keys](#keys). A tenant without keys is reachable through the internal key only |
 | `emails` | no | Email addresses of the tenant, kept in lower case. The service only checks their form and that no two tenants share one; the [remote MCP server](../mcp/remote.md) signs people in with them |
 | `domains` | no | Mail domains of the tenant, such as `acme.example`, kept in lower case: every address of such a domain may sign in through the [remote MCP server](../mcp/remote.md), but none of its subdomains. An address in `emails` of another tenant still belongs to that tenant. The service only checks their form and that no two tenants share one |
+| `transcribe` | no | `true` lets the tenant transcribe recordings with `contentgun-transcribe`, through the API and the [remote MCP server](../mcp/remote.md). Without the key, `false`. The service only checks that it is `true` or `false`; the transcription service reads it from the same file |
 | `bundles` | no | The bundles the tenant may use, its own and built-in ones by name. Without the key it may use all of them |
 | `default_template` | no | The template id a request without `template` gets. Without the key, `DEFAULT_TEMPLATE` |
 
@@ -158,6 +160,7 @@ fault:
 - an entry in `api_keys` is no `sha256:` hash, or a hash appears twice, in one tenant or in two
 - an email address is malformed or belongs to two tenants
 - a domain is malformed or belongs to two tenants; an address under the domain of a tenant may still be listed, at that tenant or another one
+- `transcribe` is not `true` or `false`
 - `bundles` is empty or names a bundle that is neither the tenant's own nor built in
 - a tenant has no default template it can use
 - `INTERNAL_KEY` is shorter than 32 characters or is a key of a tenant

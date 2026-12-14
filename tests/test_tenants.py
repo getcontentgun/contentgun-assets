@@ -160,6 +160,10 @@ def test_a_tenant_without_keys_has_no_way_in_but_the_internal_key(tmp_path):
             '[tenants.acme]\ndomains = "acme.example"\n',
             "Tenant 'acme' must list its domains as strings.",
         ),
+        (
+            '[tenants.acme]\ntranscribe = "yes"\n',
+            "Tenant 'acme' must set transcribe to true or false.",
+        ),
         ("[tenants.acme]\nbundles = []\n", "Tenant 'acme' lists no bundle in bundles."),
         (
             '[tenants.acme]\nbundles = ["nope"]\n',
@@ -186,6 +190,7 @@ def test_a_tenant_without_keys_has_no_way_in_but_the_internal_key(tmp_path):
         "emails no strings",
         "email",
         "domains no list",
+        "transcribe no boolean",
         "empty bundle list",
         "unknown bundle",
         "default no string",
@@ -444,3 +449,11 @@ def test_the_script_creates_a_new_key_every_time():
 
 def test_the_script_hashes_a_key_from_standard_input():
     assert run_script("--hash", stdin=f"{API_KEYS[0]}\n").strip() == key_hash(API_KEYS[0])
+
+
+def test_transcribe_is_off_unless_the_tenants_file_switches_it_on(tmp_path):
+    path = tenants_file(tmp_path, {ACME: {"transcribe": True}, "studio": {}})
+    directory = tenants_for(tenants_file=path)
+    assert directory.get(ACME).transcribe is True
+    assert directory.get("studio").transcribe is False
+    assert tenants_for().get(SHORT_FORM_TENANT).transcribe is False

@@ -20,7 +20,9 @@ from app.templating import (
 
 SHORT_FORM_TENANT = "default"
 FILE_KEYS = frozenset({"tenants"})
-TENANT_KEYS = frozenset({"api_keys", "emails", "domains", "bundles", "default_template"})
+TENANT_KEYS = frozenset(
+    {"api_keys", "emails", "domains", "transcribe", "bundles", "default_template"}
+)
 KEY_HASH = re.compile(r"sha256:([0-9a-fA-F]{64})")
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
@@ -40,6 +42,7 @@ class Tenant:
     key_hashes: tuple[bytes, ...]
     emails: tuple[str, ...]
     domains: tuple[str, ...]
+    transcribe: bool
     registry: TemplateRegistry
 
 
@@ -49,6 +52,7 @@ class _Entry:
     key_hashes: tuple[bytes, ...]
     emails: tuple[str, ...]
     domains: tuple[str, ...]
+    transcribe: bool
     bundles: frozenset[str] | None
     default_template: str | None
 
@@ -217,6 +221,10 @@ def _entry(
         domain_owners[domain] = name
         domains.append(domain)
 
+    transcribe = raw.get("transcribe", False)
+    if not isinstance(transcribe, bool):
+        raise invalid("must set transcribe to true or false")
+
     bundles = None
     if "bundles" in raw:
         listed = _strings(raw["bundles"], "bundles", invalid)
@@ -227,7 +235,7 @@ def _entry(
     default = raw.get("default_template")
     if default is not None and (not isinstance(default, str) or not default.strip()):
         raise invalid("has a default_template that is not a template id")
-    return _Entry(name, tuple(hashes), tuple(emails), tuple(domains), bundles, default)
+    return _Entry(name, tuple(hashes), tuple(emails), tuple(domains), transcribe, bundles, default)
 
 
 def _read_tenants_file(path: Path) -> list[_Entry]:
@@ -257,7 +265,7 @@ def _read_tenants_file(path: Path) -> list[_Entry]:
 
 def _short_form(api_keys: Sequence[str]) -> _Entry:
     digests = tuple(dict.fromkeys(key_digest(key) for key in api_keys))
-    return _Entry(SHORT_FORM_TENANT, digests, (), (), None, None)
+    return _Entry(SHORT_FORM_TENANT, digests, (), (), False, None, None)
 
 
 def _tenant_folders(
@@ -379,7 +387,7 @@ def load_tenants(
         own = load_bundles(folder) if folder is not None else {}
         registry = _registry(entry, own, builtin, folder, default_template, tenants_file)
         tenants[entry.name] = Tenant(
-            entry.name, entry.key_hashes, entry.emails, entry.domains, registry
+            entry.name, entry.key_hashes, entry.emails, entry.domains, entry.transcribe, registry
         )
 
     internal_digest = None
