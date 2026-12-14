@@ -185,6 +185,11 @@ def test_the_gateway_sends_the_file_urls_to_the_service_and_the_rest_to_mcp():
     assert "/v1" not in CADDYFILE
 
 
+def test_the_gateway_sends_recordings_to_the_transcription_service_on_the_host():
+    assert re.search(r"^\s+@recordings path /t/\*$", CADDYFILE, re.M)
+    assert re.search(r"^\s+reverse_proxy host\.docker\.internal:8040$", CADDYFILE, re.M)
+
+
 def test_both_images_name_their_source():
     for name, text in DOCKERFILES.items():
         assert re.search(

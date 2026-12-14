@@ -197,7 +197,7 @@ length, image and icon size and request id, never card text or the key.
 |--------|------|
 | `mcp/__main__.py` | Entry point when the folder is run |
 | `mcp/config.py` | Environment to a frozen `Config`, validated at startup |
-| `mcp/client.py` | HTTP calls to `/v1/templates`, `/v1/render` and `/v1/document`, every failure as `AssetsApiError`; shared with the remote server |
+| `mcp/client.py` | HTTP calls to `/v1/templates`, `/v1/render` and `/v1/document`, every failure as `AssetsApiError`; shared with the remote server, which also takes its client of `contentgun-transcribe` from there |
 | `mcp/paths.py` | Path confinement and the atomic file write |
 | `mcp/preview.py` | JPEG preview and the carousel contact sheet, with Pillow |
 | `mcp/tools.py` | The three tools as plain async methods, independent of the SDK |

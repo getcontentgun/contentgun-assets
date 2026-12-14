@@ -11,6 +11,12 @@
 		reverse_proxy assets:8010
 	}
 
+	# The recordings of contentgun-transcribe, which runs on the host with its bin/development.
+	@recordings path /t/*
+	handle @recordings {
+		reverse_proxy host.docker.internal:8040
+	}
+
 	handle {
 		# While the MCP server restarts, requests wait for it instead of failing.
 		reverse_proxy mcp:8020 {

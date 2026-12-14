@@ -41,7 +41,7 @@ from cards import (
     CarouselClosing,
     CarouselCover,
 )
-from client import AssetsClient
+from client import AssetsClient, TranscribeClient
 from errors import AssetsError, ConfigError
 from login import Logins
 from login_pages import add_login_routes
@@ -49,7 +49,7 @@ from logs import configure_logging
 from mailer import Mailer, mailer_for
 from oauth import REQUIRED_SCOPE, SCOPES, Provider
 from remote_config import RemoteConfig, load_remote_config
-from remote_tools import REMOTE, ContentSlide, RemoteTools, Result
+from remote_tools import REMOTE, TRANSCRIBE, ContentSlide, RemoteTools, Result, Transcriptions
 from version import __version__
 
 logger = logging.getLogger(__name__)
@@ -139,6 +139,34 @@ none of them.
 
 {LIMITS} A carousel has at most {MAX_CAROUSEL_SLIDES} slides; Instagram's publishing API takes \
 at most 10."""
+
+TRANSCRIBE_INSTRUCTIONS = """ \
+transcribe_audio turns a recording of speech into plain text: call it, then run the two commands \
+it returns in your code execution environment."""
+
+TRANSCRIBE_AUDIO = """\
+Transcribe a recording of speech, such as a meeting, an interview or a voice memo, into plain \
+text. The tool takes no file: it returns a URL for one recording and two commands for your code \
+execution environment, without which it cannot be used.
+
+First run upload_command with the path of the recording in place of FILE; files the user \
+attached to the conversation are usually below /mnt/user-data/uploads/. The recording may have up \
+to max_bytes bytes and max_seconds seconds, and the URL takes it until expires_at. The command \
+prints the answer and its HTTP status: "status": "processing" means the transcription has \
+started, "ok": false comes with the reason in "error".
+
+Then run fetch_command. It asks every 15 seconds for up to three minutes, saves the answer as \
+result_file and prints the HTTP status and the status of the transcription. With "processing", \
+run the same command again: a long meeting takes several minutes. With "done", result_file holds \
+the transcript as "text". With "failed", it holds the reason as "error": tell the user.
+
+A transcript can have tens of thousands of words: read "text" from result_file with code and work \
+on it there instead of printing it whole, and save it as a text file when the user wants the \
+transcript itself.
+
+If a command prints HTTP 000 or cannot reach the host, the code execution environment may not \
+reach this domain: tell the user that it has to be added under "Additional allowed domains" in \
+the settings of Claude, and show the exact output of the command."""
 
 READS = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 WRITES = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
@@ -356,6 +384,21 @@ def _add_tools(server: MCPServer, tools: RemoteTools) -> None:
         return _content(result)
 
 
+def _add_transcribe_tool(server: MCPServer, transcriptions: Transcriptions) -> None:
+    @server.tool(description=TRANSCRIBE_AUDIO, annotations=WRITES, structured_output=True)
+    async def transcribe_audio(
+        language: Annotated[
+            str | None,
+            Field(
+                description="The language of the recording as a BCP-47 code such as de-DE, or "
+                "several separated by commas when the speakers switch, such as de-DE,en-US. "
+                "Leave it out to have the language detected."
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        return await _run(transcriptions.transcribe_audio(_tenant(), language))
+
+
 def build_app(
     config: RemoteConfig,
     *,
@@ -375,7 +418,7 @@ def build_app(
     server = MCPServer(
         "contentgun",
         title="ContentGun",
-        instructions=INSTRUCTIONS,
+        instructions=INSTRUCTIONS + (TRANSCRIBE_INSTRUCTIONS if config.transcribe else ""),
         version=__version__,
         log_level="WARNING",
         auth_server_provider=provider,
@@ -391,6 +434,9 @@ def build_app(
         ),
     )
     _add_tools(server, RemoteTools(AssetsClient(config, transport, wording=REMOTE)))
+    if config.transcribe is not None:
+        client = TranscribeClient(config.transcribe, transport, wording=TRANSCRIBE)
+        _add_transcribe_tool(server, Transcriptions(client))
     add_login_routes(server, logins, provider.finish, config, mailer or mailer_for(config))
 
     @server.custom_route("/health", methods=["GET"])
@@ -425,6 +471,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             "Use it for development only."
         )
     logger.info("Serving %s, rendering through %s", config.public_url, config.base_url)
+    if config.transcribe is not None:
+        logger.info("Transcribing through %s", config.transcribe.base_url)
     uvicorn.run(
         app,
         host=arguments.host,

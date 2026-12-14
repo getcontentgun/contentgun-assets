@@ -38,6 +38,13 @@ class SmtpSettings:
 
 
 @dataclass(frozen=True)
+class TranscribeSettings:
+    base_url: str
+    api_key: str
+    timeout_s: float
+
+
+@dataclass(frozen=True)
 class RemoteConfig:
     public_url: str
     secret: str
@@ -54,6 +61,7 @@ class RemoteConfig:
     imprint_url: str | None
     privacy_url: str | None
     log_format: str = "text"
+    transcribe: TranscribeSettings | None = None
 
     @property
     def resource_url(self) -> str:
@@ -271,6 +279,25 @@ def load_remote_config(environ: Mapping[str, str] = os.environ) -> RemoteConfig:
     if log_format not in LOG_FORMATS:
         raise ConfigError("LOG_FORMAT must be text or json.")
 
+    transcribe = None
+    raw_transcribe = _value(environ, "TRANSCRIBE_BASE_URL")
+    if raw_transcribe:
+        transcribe_key = _value(environ, "TRANSCRIBE_INTERNAL_KEY") or api_key
+        if len(transcribe_key) < MIN_INTERNAL_KEY_LENGTH:
+            raise ConfigError(
+                f"TRANSCRIBE_INTERNAL_KEY must be at least {MIN_INTERNAL_KEY_LENGTH} characters "
+                "long, like the INTERNAL_KEY of the transcription service."
+            )
+        if transcribe_key == secret:
+            raise ConfigError("MCP_SECRET must not be TRANSCRIBE_INTERNAL_KEY.")
+        transcribe = TranscribeSettings(
+            base_url=_http_url(
+                raw_transcribe.rstrip("/"), "TRANSCRIBE_BASE_URL", "http://transcribe:8040"
+            ),
+            api_key=transcribe_key,
+            timeout_s=timeout_s,
+        )
+
     return RemoteConfig(
         public_url=public_url,
         secret=secret,
@@ -287,4 +314,5 @@ def load_remote_config(environ: Mapping[str, str] = os.environ) -> RemoteConfig:
         imprint_url=links["MCP_IMPRINT_URL"],
         privacy_url=links["MCP_PRIVACY_URL"],
         log_format=log_format,
+        transcribe=transcribe,
     )

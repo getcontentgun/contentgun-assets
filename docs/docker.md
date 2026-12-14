@@ -78,10 +78,17 @@ adds two services to the service and its storage:
   `http://assets:8010`, takes `INTERNAL_KEY` from the shell or `.env`, and defaults `MCP_MAIL` to
   `console`: the codes appear in `docker compose -f compose.dev.yaml logs -f mcp`.
 - **`gateway`**, a Caddy on `127.0.0.1:8030` (`GATEWAY_PORT` moves it) that sends `/o/` and `/u/`
-  to the service and everything else to `mcp`, as `files.contentgun.de` and `mcp.contentgun.de`
-  will in production. One tunnel to the gateway therefore publishes the MCP server and the file
-  URLs, and nothing else of the service. While `mcp` restarts, the gateway holds requests for up to
-  ten seconds instead of failing them.
+  to the service, `/t/` to `contentgun-transcribe` on the host at port 8040, and everything else
+  to `mcp`, as `files.contentgun.de` and `mcp.contentgun.de` will in production. One tunnel to the
+  gateway therefore publishes the MCP server and the file URLs, and nothing else of the service.
+  While `mcp` restarts, the gateway holds requests for up to ten seconds instead of failing them.
+
+With `TRANSCRIBE_BASE_URL=http://host.docker.internal:8040`, `mcp` offers the tool
+`transcribe_audio` and asks `contentgun-transcribe` for its upload URLs. That service runs on the
+Mac with its own `bin/development`, with `PUBLIC_FILES_URL` set to the address of the tunnel and
+its `INTERNAL_KEY` equal to `TRANSCRIBE_INTERNAL_KEY` here, or to `INTERNAL_KEY` when that is
+empty. `host.docker.internal` reaches a service bound to `127.0.0.1` with Docker Desktop on the
+Mac; on Linux, start the service with `HOST=0.0.0.0`.
 
 `MCP_PUBLIC_URL` defaults to `PUBLIC_FILES_URL`, because behind the gateway both are the address
 of the tunnel. How to try it with claude.ai is in

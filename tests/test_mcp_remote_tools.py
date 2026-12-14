@@ -11,11 +11,13 @@ from PIL import Image
 
 from app.schemas import RESERVED_KEYS
 from cards import LIMITS
+from remote_config import TranscribeSettings
 from remote_server import RENDER_CARD, RENDER_CAROUSEL
 from remote_tools import DOWNLOAD, NO_PREVIEW, REMOTE, RESERVED
 from tests.mcp_remote import (
     ADDRESS,
     INTERNAL_KEY,
+    LEGACY,
     call,
     remote_config,
     rewrite_tenants,
@@ -26,6 +28,9 @@ from tests.mcp_remote import (
 
 STORED = "https://files.test/o/default/" + "A" * 32 + "/"
 UPLOAD_URL = "https://files.test/u/default.up_abcdefghijklmnopqrstuvwx.1795000000.signature"
+TRANSCRIPTION_ID = "tr_abcdefghijklmnopqrstuvwx"
+RECORDING_URL = f"https://files.test/t/default.{TRANSCRIPTION_ID}.1795000000.Xk-_9?language=de-DE"
+TRANSCRIBE_KEY = "transcribe-key-of-the-test-suite-0123456789"
 SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg>'
 CAROUSEL = {
     "cover": {"headline": "Drei Dinge", "topic": "Thema"},
@@ -76,6 +81,18 @@ class FakeService:
             return self.answers[path]
         if path == "/v1/templates":
             return httpx.Response(200, json={"ok": True, "templates": self.templates})
+        if path == "/v1/transcriptions/uploads":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "id": TRANSCRIPTION_ID,
+                    "upload_url": RECORDING_URL,
+                    "expires_at": "2026-11-18T12:15:00Z",
+                    "max_bytes": 1_073_741_824,
+                    "max_seconds": 18_000,
+                },
+            )
         if path == "/v1/uploads":
             return httpx.Response(
                 200,
@@ -528,3 +545,97 @@ async def test_rendering_logs_no_url(caplog):
         for part in ("files.test", "/u/", "/o/"):
             assert part not in record.getMessage(), record.getMessage()
     assert any("tenant=default" in record.getMessage() for record in caplog.records)
+
+
+def transcribing(**changes):
+    settings = TranscribeSettings("http://transcribe.test", TRANSCRIBE_KEY, 5.0)
+    return remote_config(transcribe=settings, **changes)
+
+
+async def test_without_the_transcription_service_there_is_no_transcribe_tool():
+    async with connected(FakeService()) as (remote, token):
+        listed = (await call(remote.client, token, "tools/list")).json()["result"]["tools"]
+    assert "transcribe_audio" not in [entry["name"] for entry in listed]
+
+
+async def test_the_transcribe_tool_comes_last_and_the_instructions_name_it():
+    async with connected(FakeService(), transcribing()) as (remote, token):
+        listed = (await call(remote.client, token, "tools/list")).json()["result"]["tools"]
+        opened = await call(
+            remote.client,
+            token,
+            "initialize",
+            {
+                "protocolVersion": LEGACY,
+                "capabilities": {},
+                "clientInfo": {"name": "Anthropic/ClaudeAI", "version": "1.0.0"},
+            },
+            protocol=LEGACY,
+        )
+    assert listed[-1]["name"] == "transcribe_audio"
+    assert "transcribe_audio" in opened.json()["result"]["instructions"]
+
+
+async def test_transcribe_audio_returns_the_url_and_the_two_commands():
+    service = FakeService()
+    async with connected(service, transcribing()) as (remote, token):
+        result = await tool(remote.client, token, "transcribe_audio", {"language": "de-DE"})
+    content = result["structuredContent"]
+    assert {key: content[key] for key in ("transcription_id", "upload_url", "result_file")} == {
+        "transcription_id": TRANSCRIPTION_ID,
+        "upload_url": RECORDING_URL,
+        "result_file": f"{TRANSCRIPTION_ID}.json",
+    }
+    assert (content["max_bytes"], content["max_seconds"]) == (1_073_741_824, 18_000)
+    assert content["upload_command"] == (
+        f'curl -gsS -T "FILE" -w \'\\nHTTP %{{http_code}}\\n\' "{RECORDING_URL}"'
+    )
+    assert (
+        f"-o {TRANSCRIPTION_ID}.json -w '%{{http_code}}' \"{RECORDING_URL}\""
+        in (content["fetch_command"])
+    )
+    [request] = service.requests
+    assert request.url.host == "transcribe.test"
+    assert request.url.path == "/v1/transcriptions/uploads"
+    assert request.url.params["language"] == "de-DE"
+    assert request.headers["authorization"] == f"Bearer {TRANSCRIBE_KEY}"
+    assert request.headers["x-contentgun-tenant"] == "default"
+
+
+async def test_a_tenant_without_transcription_gets_the_reason_and_a_hint():
+    service = FakeService()
+    service.answers["/v1/transcriptions/uploads"] = httpx.Response(
+        403, json={"ok": False, "error": "Transcription is not enabled for this tenant."}
+    )
+    async with connected(service, transcribing()) as (remote, token):
+        result = await tool(remote.client, token, "transcribe_audio")
+    assert result["isError"] is True
+    assert text_of(result) == (
+        "Transcription is not enabled for this tenant. The operator of ContentGun switches "
+        "transcription on per team; tell the user."
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://files.test/t/default.x;rm -rf ~",
+        'https://files.test/t/default.x"$(id)"',
+        "https://files.test/o/default.x",
+    ],
+)
+async def test_a_url_that_is_not_shell_safe_never_reaches_a_command(url):
+    service = FakeService()
+    body = {
+        "ok": True,
+        "id": TRANSCRIPTION_ID,
+        "upload_url": url,
+        "expires_at": "2026-11-18T12:15:00Z",
+        "max_bytes": 1,
+        "max_seconds": 1,
+    }
+    service.answers["/v1/transcriptions/uploads"] = httpx.Response(200, json=body)
+    async with connected(service, transcribing()) as (remote, token):
+        result = await tool(remote.client, token, "transcribe_audio")
+    assert result["isError"] is True
+    assert "answered unexpectedly" in text_of(result)

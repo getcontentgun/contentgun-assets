@@ -66,7 +66,11 @@ services:
       MCP_SESSIONS_AFTER: ${MCP_SESSIONS_AFTER:-}
       MCP_ACCESS_MINUTES: ${MCP_ACCESS_MINUTES:-}
       MCP_REDIRECT_URIS: ${MCP_REDIRECT_URIS:-}
+      TRANSCRIBE_BASE_URL: ${TRANSCRIBE_BASE_URL:-}
+      TRANSCRIBE_INTERNAL_KEY: ${TRANSCRIBE_INTERNAL_KEY:-}
       LOG_FORMAT: ${LOG_FORMAT:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       assets:
         condition: service_healthy
@@ -79,6 +83,8 @@ services:
       - "127.0.0.1:${GATEWAY_PORT:-8030}:8080"
     volumes:
       - ./docker/gateway.Caddyfile:/etc/caddy/Caddyfile:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - assets
       - mcp

@@ -36,6 +36,7 @@ The page and the mail are in German for a browser that prefers German, otherwise
 | `render_carousel` | Cover, content slides and closing slide, optionally also as one PDF; answers with every URL in order, one preview of all slides, and the `curl` command that downloads every file |
 | `create_upload` | A URL that takes one file, and the `curl -T` command that sends it |
 | `whoami` | The signed-in address, its tenant, and until when the sign-in lasts |
+| `transcribe_audio` | Only with `TRANSCRIBE_BASE_URL`: a URL of `contentgun-transcribe` for one recording, the command that uploads it and the command that fetches the transcript, see [Transcription](#transcription) |
 
 The tenant always comes from the token: no tool takes one. Every request to the service carries
 `INTERNAL_KEY` and that tenant in `X-Contentgun-Tenant`, so a person sees and renders exactly
@@ -94,6 +95,32 @@ accepts code, which `list_templates` reports as `accepts_code`, such as `demo/co
 the service as they are, which checks and highlights the code, see
 [Code](../render.md#code). The tool's description gives the model the limit of 14 lines of 48
 columns and asks for the code without Markdown fences.
+
+### Transcription
+
+With `TRANSCRIBE_BASE_URL` set, the server registers `transcribe_audio` after the other tools and
+names it in its instructions. The tool asks `contentgun-transcribe` for a signed URL with
+`TRANSCRIBE_INTERNAL_KEY`, or `INTERNAL_KEY` when that is empty, and the tenant in
+`X-Contentgun-Tenant`, and answers with:
+
+| Field | Meaning |
+|---|---|
+| `transcription_id`, `upload_url`, `expires_at` | The job and its URL, which takes the recording within 15 minutes and returns the transcript afterwards |
+| `max_bytes`, `max_seconds` | The limits of a recording |
+| `result_file` | `<transcription_id>.json`, where the fetch command saves the answer |
+| `upload_command` | `curl -T` with `FILE` in place of the path of the recording |
+| `fetch_command` | A loop that asks for the transcript every 15 seconds for up to three minutes and prints the HTTP status and the status of the transcription; Claude runs it again while a long meeting is in progress |
+
+The transcript never passes through the MCP server: a meeting of four hours is tens of thousands
+of words, and Claude reads it from the file in its code execution environment, which needs the host
+of the URL under "Additional allowed domains", as an upload does. `files.contentgun.de` is that host
+in production. The id and the URL go into commands Claude runs, so the client refuses any answer
+whose id or URL holds characters beyond the ones a signed URL has.
+
+The tool is listed for every tenant. For a tenant without `transcribe = true` in the tenants file
+the service answers `403`, which reaches Claude as the tool's error with the hint that the operator
+switches transcription on per team. Without `TRANSCRIBE_BASE_URL` the tool does not exist; that is
+also how to take it away again.
 
 ### Failures
 
@@ -186,7 +213,9 @@ The server reads its settings from the environment only, never from `.env`.
 | `MCP_ACCESS_MINUTES` | no | Lifetime of an access token, 1 to 1440, default 60 |
 | `MCP_REDIRECT_URIS` | no | Further allowed callbacks, `https://` addresses, comma-separated |
 | `MCP_IMPRINT_URL`, `MCP_PRIVACY_URL` | no | Links in the footer of the sign-in page |
-| `ASSETS_TIMEOUT_S` | no | Time for one request to the service, default 30 |
+| `ASSETS_TIMEOUT_S` | no | Time for one request to the service and to the transcription service, default 30 |
+| `TRANSCRIBE_BASE_URL` | no | Address of `contentgun-transcribe`, such as `http://transcribe:8040`. Without it there is no `transcribe_audio` |
+| `TRANSCRIBE_INTERNAL_KEY` | no | The `INTERNAL_KEY` of the transcription service, at least 32 characters, not `MCP_SECRET`. Empty takes `INTERNAL_KEY` |
 | `LOG_FORMAT` | no | `text` (default), lines on stderr, or `json`, one JSON object per line on stdout, see [../events/README.md](../events/README.md) |
 
 A missing or invalid setting stops the start with a sentence that names it.
@@ -301,7 +330,7 @@ people who are not listed; listing them takes them out of its reach.
 | `remote_server.py` | `build_app()`, the descriptions of the tools, `/health` and `main()` |
 | `remote_tools.py` | What the tools do, without the SDK, and the wording of failures |
 | `cards.py` | What both servers share: the limits, the carousel models, the bodies of cards and carousels |
-| `client.py` | The HTTP client of the service, shared with the local server |
+| `client.py` | The HTTP clients of the service and of `contentgun-transcribe` on a shared base; the one of the service is shared with the local server |
 | `preview.py` | The JPEG preview and the contact sheet, shared with the local server |
 | `remote_config.py` | The settings from the environment |
 | `oauth.py` | The OAuth provider: signed clients, codes and tokens |

@@ -247,3 +247,35 @@ def test_the_links_of_the_login_page_must_be_http():
     assert config.imprint_url == "https://contentgun.de/impressum"
     assert config.privacy_url is None
     assert "MCP_PRIVACY_URL must be an http://" in refused(MCP_PRIVACY_URL="contentgun.de")
+
+
+def test_without_transcribe_base_url_there_is_no_transcription():
+    assert load().transcribe is None
+    assert load(TRANSCRIBE_INTERNAL_KEY="t" * 40).transcribe is None
+
+
+def test_transcription_uses_the_internal_key_unless_it_has_one_of_its_own():
+    config = load(TRANSCRIBE_BASE_URL="http://transcribe:8040/", ASSETS_TIMEOUT_S="12")
+    assert config.transcribe.base_url == "http://transcribe:8040"
+    assert config.transcribe.api_key == "k" * 40
+    assert config.transcribe.timeout_s == 12.0
+    own = load(TRANSCRIBE_BASE_URL="http://transcribe:8040", TRANSCRIBE_INTERNAL_KEY="t" * 40)
+    assert own.transcribe.api_key == "t" * 40
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"TRANSCRIBE_BASE_URL": "transcribe:8040"}, "TRANSCRIBE_BASE_URL must be an http://"),
+        (
+            {"TRANSCRIBE_BASE_URL": "http://transcribe:8040", "TRANSCRIBE_INTERNAL_KEY": "short"},
+            "TRANSCRIBE_INTERNAL_KEY must be at least 32 characters",
+        ),
+        (
+            {"TRANSCRIBE_BASE_URL": "http://transcribe:8040", "TRANSCRIBE_INTERNAL_KEY": "s" * 40},
+            "MCP_SECRET must not be TRANSCRIBE_INTERNAL_KEY.",
+        ),
+    ],
+)
+def test_a_wrong_transcription_setting_stops_the_start(changes, message):
+    assert message in refused(**changes)

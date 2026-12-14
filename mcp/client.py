@@ -1,7 +1,8 @@
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, Self
 from urllib.parse import urlsplit
 
 import httpx
@@ -18,8 +19,17 @@ HINTS = {
     503: "This is temporary, retrying is safe.",
     504: "Retrying is safe.",
 }
+TRANSCRIBE_HINTS = {
+    403: "The operator of ContentGun switches transcription on per team; tell the user.",
+    503: "This is temporary, retrying in a few minutes is safe.",
+}
 TENANT_HEADER = "X-Contentgun-Tenant"
 STORED_PATH = "/o/"
+# Both go into commands the model runs, so nothing beyond these characters may come through.
+TRANSCRIPTION_ID = re.compile(r"tr_[A-Za-z0-9_-]{24}")
+SIGNED_URL = re.compile(
+    r"https?://[A-Za-z0-9.-]+(?::[0-9]+)?/t/[A-Za-z0-9._-]+(?:\?language=[A-Za-z0-9,-]+)?"
+)
 
 
 class AssetsApiError(AssetsError):
@@ -77,6 +87,15 @@ class Upload:
     max_bytes: int
 
 
+@dataclass(frozen=True)
+class TranscriptionUpload:
+    id: str
+    upload_url: str
+    expires_at: str
+    max_bytes: int
+    max_seconds: int
+
+
 def _json_object(response: httpx.Response) -> dict[str, Any] | None:
     try:
         body = response.json()
@@ -92,7 +111,12 @@ def _typed(body: Mapping[str, Any], fields: Mapping[str, type]) -> bool:
     )
 
 
-class AssetsClient:
+class ServiceClient:
+    """What every client of a ContentGun service shares: the key, the tenant header, the wording
+    of failures and the hints by status."""
+
+    hints: Mapping[int, str] = {}
+
     def __init__(
         self,
         config: Connection,
@@ -106,14 +130,52 @@ class AssetsClient:
         self._wording = wording
         self._headers = dict(headers or {})
 
-    def for_tenant(self, tenant: str) -> "AssetsClient":
+    def for_tenant(self, tenant: str) -> Self:
         """The same client, acting for one tenant with the internal key."""
-        return AssetsClient(
+        return type(self)(
             self._config,
             self._transport,
             wording=self._wording,
             headers=self._headers | {TENANT_HEADER: tenant},
         )
+
+    async def _send(
+        self, method: str, path: str, *, authorized: bool = True, **kwargs: Any
+    ) -> httpx.Response:
+        base_url = self._config.base_url
+        headers = dict(self._headers) if authorized else {}
+        if authorized:
+            headers["Authorization"] = f"Bearer {self._config.api_key}"
+        try:
+            async with httpx.AsyncClient(
+                base_url=base_url,
+                headers=headers,
+                timeout=self._config.timeout_s,
+                transport=self._transport,
+            ) as client:
+                return await client.request(method, path, **kwargs)
+        except httpx.TimeoutException:
+            raise AssetsApiError(
+                self._wording.timeout.format(service=base_url, seconds=self._config.timeout_s)
+            ) from None
+        except httpx.TransportError:
+            raise AssetsApiError(self._wording.unreachable.format(service=base_url)) from None
+
+    def _failure(self, response: httpx.Response, *, unexpected: bool = False) -> AssetsApiError:
+        base_url = self._config.base_url
+        status = response.status_code
+        if status == 401:
+            return AssetsApiError(self._wording.rejected.format(service=base_url))
+        body = _json_object(response)
+        message = body.get("error") if body and body.get("ok") is False else None
+        if unexpected or status == 200 or not isinstance(message, str):
+            return AssetsApiError(self._wording.unexpected.format(service=base_url, status=status))
+        hint = self.hints.get(status)
+        return AssetsApiError(f"{message} {hint}" if hint else message)
+
+
+class AssetsClient(ServiceClient):
+    hints = HINTS
 
     async def list_templates(self) -> list[dict[str, Any]]:
         response = await self._send("GET", "/v1/templates")
@@ -194,36 +256,27 @@ class AssetsClient:
             pages=pages,
         )
 
-    async def _send(
-        self, method: str, path: str, *, authorized: bool = True, **kwargs: Any
-    ) -> httpx.Response:
-        base_url = self._config.base_url
-        headers = dict(self._headers) if authorized else {}
-        if authorized:
-            headers["Authorization"] = f"Bearer {self._config.api_key}"
-        try:
-            async with httpx.AsyncClient(
-                base_url=base_url,
-                headers=headers,
-                timeout=self._config.timeout_s,
-                transport=self._transport,
-            ) as client:
-                return await client.request(method, path, **kwargs)
-        except httpx.TimeoutException:
-            raise AssetsApiError(
-                self._wording.timeout.format(service=base_url, seconds=self._config.timeout_s)
-            ) from None
-        except httpx.TransportError:
-            raise AssetsApiError(self._wording.unreachable.format(service=base_url)) from None
 
-    def _failure(self, response: httpx.Response, *, unexpected: bool = False) -> AssetsApiError:
-        base_url = self._config.base_url
-        status = response.status_code
-        if status == 401:
-            return AssetsApiError(self._wording.rejected.format(service=base_url))
-        body = _json_object(response)
-        message = body.get("error") if body and body.get("ok") is False else None
-        if unexpected or status == 200 or not isinstance(message, str):
-            return AssetsApiError(self._wording.unexpected.format(service=base_url, status=status))
-        hint = HINTS.get(status)
-        return AssetsApiError(f"{message} {hint}" if hint else message)
+class TranscribeClient(ServiceClient):
+    """The client of contentgun-transcribe, which hands out the signed URL of one recording."""
+
+    hints = TRANSCRIBE_HINTS
+
+    async def create_upload(self, language: str | None = None) -> TranscriptionUpload:
+        params = {"language": language} if language else None
+        response = await self._send("POST", "/v1/transcriptions/uploads", params=params)
+        body = _json_object(response) if response.status_code == 200 else None
+        fields = {
+            "id": str,
+            "upload_url": str,
+            "expires_at": str,
+            "max_bytes": int,
+            "max_seconds": int,
+        }
+        if body is None or not _typed(body, fields):
+            raise self._failure(response)
+        if not (
+            TRANSCRIPTION_ID.fullmatch(body["id"]) and SIGNED_URL.fullmatch(body["upload_url"])
+        ):
+            raise self._failure(response, unexpected=True)
+        return TranscriptionUpload(**{name: body[name] for name in fields})

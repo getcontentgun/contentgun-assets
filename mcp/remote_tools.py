@@ -17,7 +17,7 @@ from cards import (
     carousel_pages,
     pagination_label,
 )
-from client import AssetsClient, Stored, Wording
+from client import AssetsClient, Stored, TranscribeClient, Wording
 from errors import AssetsError
 from preview import contact_sheet, preview_jpeg
 
@@ -29,6 +29,17 @@ REMOTE = Wording(
     rejected="The ContentGun service refused this connector; its operator has to fix that.",
     unexpected="The ContentGun service answered unexpectedly, with HTTP {status}.",
 )
+TRANSCRIBE = Wording(
+    timeout="The ContentGun transcription service did not answer within {seconds:g} seconds. "
+    "Retrying is safe.",
+    unreachable="The ContentGun transcription service cannot be reached right now. Retrying in a "
+    "minute is safe.",
+    rejected="The ContentGun transcription service refused this connector; its operator has to "
+    "fix that.",
+    unexpected="The ContentGun transcription service answered unexpectedly, with HTTP {status}.",
+)
+FETCH_ATTEMPTS = 12
+FETCH_PAUSE_S = 15
 
 # Every key of RESERVED_KEYS in app/schemas.py: extra_fields setting output, for instance, would
 # turn the stored result into a file in the response.
@@ -332,3 +343,42 @@ class RemoteTools:
         raise AssetsError(
             f"Several of your bundles offer carousels: {', '.join(offering)}. Pass one as bundle."
         )
+
+
+def upload_command(url: str) -> str:
+    return f'curl -gsS -T "FILE" -w \'\\nHTTP %{{http_code}}\\n\' "{url}"'
+
+
+def fetch_command(url: str, result_file: str) -> str:
+    """Asks for the transcript until it is no longer in progress, for a few minutes at most, and
+    prints the HTTP status and the status of the transcription; POSIX sh, as in a sandbox."""
+    return (
+        f"rm -f {result_file}; n=0; "
+        f"while code=$(curl -gsS -o {result_file} -w '%{{http_code}}' \"{url}\"); "
+        f'[ "$code" = 202 ] && [ "$n" -lt {FETCH_ATTEMPTS} ]; '
+        f"do n=$((n+1)); sleep {FETCH_PAUSE_S}; done; "
+        f'echo "HTTP $code"; grep -o \'"status": *"[a-z]*"\' {result_file} 2>/dev/null | head -n 1'
+    )
+
+
+class Transcriptions:
+    """The tool of the transcription service, independent of the SDK. The transcript never
+    passes through the MCP server: the model uploads and fetches with the signed URL."""
+
+    def __init__(self, client: TranscribeClient):
+        self._client = client
+
+    async def transcribe_audio(self, tenant: str, language: str | None = None) -> dict[str, Any]:
+        upload = await self._client.for_tenant(tenant).create_upload(language)
+        logger.info("Handed out a transcription upload tenant=%s id=%s", tenant, upload.id)
+        result_file = f"{upload.id}.json"
+        return {
+            "transcription_id": upload.id,
+            "upload_url": upload.upload_url,
+            "expires_at": upload.expires_at,
+            "max_bytes": upload.max_bytes,
+            "max_seconds": upload.max_seconds,
+            "result_file": result_file,
+            "upload_command": upload_command(upload.upload_url),
+            "fetch_command": fetch_command(upload.upload_url, result_file),
+        }
