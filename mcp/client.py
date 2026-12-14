@@ -186,6 +186,14 @@ class AssetsClient(ServiceClient):
         logger.info("Listed %d templates from %s", len(templates), self._config.base_url)
         return templates
 
+    async def guide(self) -> dict[str, list[Any]]:
+        response = await self._send("GET", "/v1/guide")
+        body = _json_object(response) if response.status_code == 200 else None
+        lists = {name: body.get(name) for name in ("bundles", "templates")} if body else {}
+        if not lists or not all(isinstance(value, list) for value in lists.values()):
+            raise self._failure(response)
+        return lists
+
     async def render(self, body: dict[str, Any]) -> Rendered:
         response = await self._send("POST", "/v1/render", json=body)
         return self._file(response, "image/png")

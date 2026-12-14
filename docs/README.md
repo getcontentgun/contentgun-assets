@@ -6,6 +6,7 @@ Base URL in development: `http://127.0.0.1:8010`
 |--------|------|------|-------------|
 | `GET` | [`/health`](health.md) | no | Liveness probe including browser and template state |
 | `GET` | [`/v1/templates`](templates-list.md) | yes | Lists the bundles and their templates, with formats and fields |
+| `GET` | [`/v1/guide`](guide.md) | yes | The templates with their sample texts and the example carousel of every bundle, for help in a chat |
 | `POST` | [`/v1/render`](render.md) | yes | Renders a card and returns the PNG |
 | `POST` | [`/v1/document`](document.md) | yes | Renders several slides into one PDF, one page per slide, for LinkedIn |
 | `POST` | [`/v1/uploads`](uploads.md) | yes | Hands out a signed URL for one upload of an image or an icon (storage only) |

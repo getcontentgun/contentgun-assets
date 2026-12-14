@@ -73,6 +73,7 @@ async def test_the_older_protocol_of_the_connector_check_works_without_a_session
     assert [entry["name"] for entry in listed.json()["result"]["tools"]] == [
         "whoami",
         "list_templates",
+        "guide",
         "create_upload",
         "render_card",
         "render_carousel",

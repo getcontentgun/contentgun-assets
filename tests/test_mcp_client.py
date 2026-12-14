@@ -261,6 +261,36 @@ async def test_an_upload_is_read_from_the_answer():
         await broken.create_upload()
 
 
+async def test_the_guide_returns_its_bundles_and_templates():
+    seen = []
+    answer = {"ok": True, "bundles": [{"name": "brand", "carousel": None}], "templates": TEMPLATES}
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json=answer)
+
+    guide = await client_for(handler).guide()
+    assert guide == {"bundles": answer["bundles"], "templates": TEMPLATES}
+    [request] = seen
+    assert str(request.url) == f"{BASE_URL}/v1/guide"
+    assert request.headers["authorization"] == f"Bearer {KEY}"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"ok": True, "templates": TEMPLATES},
+        {"ok": True, "bundles": [], "templates": {"brand/card": {}}},
+        ["not", "an", "object"],
+    ],
+    ids=["no-bundles", "templates-no-list", "no-object"],
+)
+async def test_a_guide_without_both_lists_is_unexpected(answer):
+    client = client_for(lambda request: httpx.Response(200, json=answer))
+    with pytest.raises(AssetsApiError, match="Unexpected response from http://assets.test"):
+        await client.guide()
+
+
 async def test_a_stored_file_comes_from_the_service_without_a_key():
     seen = []
 

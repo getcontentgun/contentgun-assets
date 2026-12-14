@@ -64,6 +64,16 @@ RESERVED: dict[str, str | None] = {
 }
 GRAPHICS = ("image_url", "image_upload", "icon_svg", "icon_url", "icon_upload", "icon_name")
 NO_PREVIEW = "There is no preview, but the URL works."
+HOW_IT_WORKS = (
+    "Say in your own words what you need, such as a card for an announcement or a carousel on a "
+    "topic. Claude picks the template, writes the texts if you like and keeps them within the "
+    "character limits of the template.",
+    "For a card with a photo, add the photo to the chat.",
+    "Ask for changes in the same chat, such as a shorter headline or another template.",
+    "Download the finished files soon: their links expire after a while.",
+    "A carousel is a cover, one or more content slides and a closing slide. It comes as images, "
+    "and on request also as one PDF for a LinkedIn document post.",
+)
 DOWNLOAD = (
     "To show the result in the chat, run this in your code execution environment and share the "
     "downloaded files with the user:"
@@ -152,6 +162,19 @@ class RemoteTools:
 
     async def list_templates(self, tenant: str) -> dict[str, Any]:
         return {"templates": await self._client.for_tenant(tenant).list_templates()}
+
+    async def guide(self, tenant: str) -> dict[str, Any]:
+        guide = await self._client.for_tenant(tenant).guide()
+        carousels = sum(
+            1 for bundle in guide["bundles"] if isinstance(bundle, dict) and bundle.get("carousel")
+        )
+        logger.info(
+            "Showed the guide tenant=%s templates=%d carousels=%d",
+            tenant,
+            len(guide["templates"]),
+            carousels,
+        )
+        return {"how_it_works": list(HOW_IT_WORKS), **guide}
 
     async def create_upload(self, tenant: str) -> dict[str, Any]:
         upload = await self._client.for_tenant(tenant).create_upload()

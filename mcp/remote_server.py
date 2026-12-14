@@ -64,13 +64,28 @@ QUIET_LOGGERS = ("httpx", "mcp")
 
 INSTRUCTIONS = """\
 ContentGun renders social media cards and Instagram carousels with the templates of the \
-signed-in team. list_templates shows the templates and their fields. render_card renders one \
+signed-in team. When the user asks for help, what ContentGun can do or for examples, call \
+guide. list_templates shows the templates and their fields. render_card renders one \
 card, render_carousel a whole carousel; both return URLs, a preview image for you to check the \
 result, and a curl command that downloads the files: look at the preview, run the command in \
 your code execution environment and share the downloaded files with the user, so that they see \
 the result in the chat, and give the user the URLs. To put an image file from the conversation \
 on a card, call create_upload, run the curl command it returns in your code execution \
 environment, then pass the upload_id. whoami shows which address and team are signed in."""
+
+GUIDE = f"""\
+Show what ContentGun can do for the signed-in team: a few sentences on how it works, every \
+template with its description and sample texts, and the example carousel of each bundle with \
+the request that makes it. Call it when the user asks what ContentGun can do, how it works or \
+for help, or wants examples.
+
+Answer with a short overview in the user's language: how_it_works in a few sentences, then for \
+each template one example request that the user can copy, written from its samples, which \
+mentions the photo the user adds when the template accepts_image, and for each example carousel \
+its prompt. The templates {CAROUSEL_COVER}, {CAROUSEL_CONTENT} and {CAROUSEL_CLOSING} make up \
+the carousel and get no request of their own. Offer to render an example: a card with \
+render_card and the samples of its template, the example carousel with render_carousel, its \
+slides and its bundle. Do not explain how to set up ContentGun: the user is already connected."""
 
 CREATE_UPLOAD = """\
 Get a URL that takes one image or icon file for a card. Run the returned command in your code \
@@ -236,6 +251,10 @@ def _add_tools(server: MCPServer, tools: RemoteTools) -> None:
     @server.tool(description=LIST_TEMPLATES, annotations=READS, structured_output=True)
     async def list_templates() -> dict[str, Any]:
         return await _run(tools.list_templates(_tenant()))
+
+    @server.tool(description=GUIDE, annotations=READS, structured_output=True)
+    async def guide() -> dict[str, Any]:
+        return await _run(tools.guide(_tenant()))
 
     @server.tool(description=CREATE_UPLOAD, annotations=WRITES, structured_output=True)
     async def create_upload() -> dict[str, Any]:

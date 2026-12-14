@@ -13,7 +13,7 @@ from app.images import verify_xml_parser
 from app.logs import configure_logging
 from app.reloading import Reloader, service_reloader
 from app.request_id import RequestIdMiddleware
-from app.routers import admin, debug, document, health, outputs, render, templates, uploads
+from app.routers import admin, debug, document, guide, health, outputs, render, templates, uploads
 from app.tenants import TenantDirectory
 
 logger = logging.getLogger(__name__)
@@ -89,6 +89,7 @@ def create_app(
 
     app.include_router(health.router)
     app.include_router(templates.router)
+    app.include_router(guide.router)
     app.include_router(render.router)
     app.include_router(document.router)
     app.include_router(uploads.router)

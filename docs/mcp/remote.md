@@ -32,6 +32,7 @@ The page and the mail are in German for a browser that prefers German, otherwise
 | Tool | What it does |
 |---|---|
 | `list_templates` | The templates of the tenant, as `GET /v1/templates` lists them |
+| `guide` | What the tenant can do with ContentGun, as `GET /v1/guide` returns it: the templates with their sample texts and the example carousel of every bundle, with a few sentences on how it works. Its description tells Claude to answer a question for help or examples with a short overview in the user's language, an example request per template and the request of the example carousel, and to offer to render an example |
 | `render_card` | One card, stored by the service; answers with its URL, its size, until when the URL works, a preview, and the `curl` command that downloads the card |
 | `render_carousel` | Cover, content slides and closing slide, optionally also as one PDF; answers with every URL in order, one preview of all slides, and the `curl` command that downloads every file |
 | `create_upload` | A URL that takes one file, and the `curl -T` command that sends it |

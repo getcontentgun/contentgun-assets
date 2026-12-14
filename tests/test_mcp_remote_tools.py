@@ -13,7 +13,7 @@ from app.schemas import RESERVED_KEYS
 from cards import LIMITS
 from remote_config import TranscribeSettings
 from remote_server import RENDER_CARD, RENDER_CAROUSEL
-from remote_tools import DOWNLOAD, NO_PREVIEW, REMOTE, RESERVED
+from remote_tools import DOWNLOAD, HOW_IT_WORKS, NO_PREVIEW, REMOTE, RESERVED
 from tests.mcp_remote import (
     ADDRESS,
     INTERNAL_KEY,
@@ -39,6 +39,35 @@ CAROUSEL = {
         {"headline": "Zwei", "icon_url": "https://example.com/icon.svg"},
     ],
     "closing": {"headline": "Fertig", "cta": "Und du?"},
+}
+GUIDE = {
+    "bundles": [
+        {"name": "acme", "description": "", "carousel": None},
+        {
+            "name": "demo",
+            "description": "Die Demo.",
+            "carousel": {
+                "prompt": "Erstelle ein Karussell.",
+                "slides": [
+                    {
+                        "template": f"demo/{name}",
+                        "fields": {"headline": "Drei Dinge"},
+                        "icon_name": None,
+                    }
+                    for name in ("carousel-cover", "carousel-content", "carousel-closing")
+                ],
+            },
+        },
+    ],
+    "templates": [
+        {
+            "id": "demo/card",
+            "bundle": "demo",
+            "description": "Eine Karte.",
+            "accepts_image": False,
+            "samples": {"headline": "Gute Vorlagen sparen Zeit."},
+        }
+    ],
 }
 
 
@@ -81,6 +110,8 @@ class FakeService:
             return self.answers[path]
         if path == "/v1/templates":
             return httpx.Response(200, json={"ok": True, "templates": self.templates})
+        if path == "/v1/guide":
+            return httpx.Response(200, json={"ok": True, **GUIDE})
         if path == "/v1/transcriptions/uploads":
             return httpx.Response(
                 200,
@@ -370,6 +401,48 @@ async def test_a_failure_names_no_internal_address(answer, expected):
     assert text_of(result) == expected
     assert "assets.test" not in text_of(result)
     assert "ASSETS_API_KEY" not in text_of(result)
+
+
+async def test_the_guide_of_the_tenant_comes_with_how_it_works():
+    service = FakeService()
+    async with connected(service) as (remote, token):
+        result = await tool(remote.client, token, "guide")
+    assert result["isError"] is False
+    assert result["structuredContent"] == {"how_it_works": list(HOW_IT_WORKS), **GUIDE}
+    [request] = service.requests
+    assert request.url.path == "/v1/guide"
+    assert request.headers["authorization"] == f"Bearer {INTERNAL_KEY}"
+    assert request.headers["x-contentgun-tenant"] == "default"
+
+
+async def test_the_guide_is_a_read_only_tool_without_arguments_after_list_templates():
+    async with connected(FakeService()) as (remote, token):
+        listed = (await call(remote.client, token, "tools/list")).json()["result"]["tools"]
+    names = [entry["name"] for entry in listed]
+    assert names.index("guide") == names.index("list_templates") + 1
+    guide = listed[names.index("guide")]
+    assert guide["annotations"]["readOnlyHint"] is True
+    assert not guide["inputSchema"].get("properties")
+
+
+async def test_a_failing_guide_becomes_the_tool_error():
+    service = FakeService()
+    service.answers["/v1/guide"] = httpx.Response(404, json={"ok": False, "error": "Not found."})
+    async with connected(service) as (remote, token):
+        result = await tool(remote.client, token, "guide")
+    assert result["isError"] is True
+    assert text_of(result) == "Not found."
+
+
+async def test_the_guide_logs_its_counts_and_none_of_its_texts(caplog):
+    caplog.set_level(logging.DEBUG)
+    async with connected(FakeService()) as (remote, token):
+        await tool(remote.client, token, "guide")
+    messages = [record.getMessage() for record in caplog.records]
+    assert "Showed the guide tenant=default templates=1 carousels=1" in messages
+    for message in messages:
+        for text in ("Karussell", "Drei Dinge", "Gute Vorlagen"):
+            assert text not in message, message
 
 
 async def test_create_upload_returns_the_url_and_the_command_to_run():

@@ -151,6 +151,37 @@ class TemplatesResponse(BaseModel):
     templates: list[TemplateInfo]
 
 
+class ExampleSlideInfo(BaseModel):
+    template: str
+    fields: dict[str, str]
+    icon_name: str | None = None
+
+
+class ExampleCarouselInfo(BaseModel):
+    prompt: str
+    slides: list[ExampleSlideInfo]
+
+
+class GuideBundleInfo(BaseModel):
+    name: str
+    description: str
+    carousel: ExampleCarouselInfo | None = None
+
+
+class GuideTemplateInfo(BaseModel):
+    id: str
+    bundle: str
+    description: str
+    accepts_image: bool = False
+    samples: dict[str, str]
+
+
+class GuideResponse(BaseModel):
+    ok: bool = True
+    bundles: list[GuideBundleInfo]
+    templates: list[GuideTemplateInfo]
+
+
 class HealthResponse(BaseModel):
     ok: bool = True
     version: str

@@ -14,11 +14,13 @@ from app.code import Code, CodeError, CodeSample
 from app.errors import ApiError
 from app.fonts import FontSet, load_font_set
 from app.formats import Format, dimensions, filename_token
+from app.guides import ExampleCarousel, load_example_carousel
 from app.hyphenation import hyphenate
 from app.images import ACCEPTED, file_data_uri, icon_file_data_uri, verify_xml_parser
 from app.schemas import MAX_FIELD_LENGTH
 
 BUNDLE_FILE = "bundle.toml"
+GUIDE_FILE = "guide.toml"
 TEMPLATE_FILE = "template.html.j2"
 CSS_FILE = "template.css"
 META_FILE = "template.toml"
@@ -73,6 +75,7 @@ class Bundle:
     specs: dict[str, TemplateSpec]
     environment: Environment
     icons: dict[str, Path] = dataclasses.field(default_factory=dict)
+    example_carousel: ExampleCarousel | None = None
 
 
 def skipped(directory: Path) -> bool:
@@ -391,6 +394,11 @@ def _load_bundle(directory: Path) -> Bundle:
     if not specs:
         raise RuntimeError(f"{directory}: Bundle {name!r} has no templates.")
 
+    guide = bundle_dir / GUIDE_FILE
+    if not _inside(guide, bundle_dir):
+        raise RuntimeError(f"{guide}: The guide of bundle {name!r} lies outside the bundle.")
+    example_carousel = load_example_carousel(guide, name, specs, icons)
+
     return Bundle(
         name=name,
         description=description,
@@ -399,6 +407,7 @@ def _load_bundle(directory: Path) -> Bundle:
         specs=specs,
         environment=_environment(bundle_dir),
         icons=icons,
+        example_carousel=example_carousel,
     )
 
 

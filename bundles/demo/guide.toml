@@ -1,0 +1,38 @@
+# The example carousel of the bundle, slide by slide, with the request that makes it: GET /v1/guide
+# returns it, and the guide tool of the remote MCP server offers it in Claude. The service checks
+# every slide like a render request; whoever renders the carousel numbers the slides and sets the
+# handle.
+[carousel]
+prompt = """
+Erstelle mit ContentGun ein Karussell mit 5 Folien.
+Titelfolie: Drei Gewohnheiten für bessere Beiträge.
+Thema: Arbeitsweise
+Dazwischen drei Folien, je eine Gewohnheit. Die Texte schreibst du selbst.
+Schlussfolie: Klein anfangen, regelmäßig liefern.
+Gib es mir auch als PDF."""
+
+[[carousel.slides]]
+template = "carousel-cover"
+topic = "Arbeitsweise"
+headline = "Drei Gewohnheiten für bessere Beiträge."
+subline = "Und wie du sie in deinen Alltag holst."
+
+[[carousel.slides]]
+template = "carousel-content"
+headline = "Erst das Ziel, dann der Text"
+body = "Wer vor dem Schreiben festlegt, was ein Beitrag erreichen soll, braucht weniger Runden in der Abstimmung und trifft den Ton schneller."
+
+[[carousel.slides]]
+template = "carousel-content"
+headline = "Ein Gedanke pro Folie"
+body = "Jede Folie trägt genau eine Aussage. Was nicht hineinpasst, bekommt eine eigene Folie oder fällt weg."
+
+[[carousel.slides]]
+template = "carousel-content"
+headline = "Feste Zeiten statt Eingebung"
+body = "Ein Termin pro Woche für Ideen und einer fürs Schreiben: So entstehen Beiträge auch in vollen Wochen."
+
+[[carousel.slides]]
+template = "carousel-closing"
+headline = "Klein anfangen, regelmäßig liefern."
+cta = "Welche Gewohnheit probierst du als Erstes aus?"

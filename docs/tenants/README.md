@@ -141,7 +141,7 @@ any other caller.
 
 ## What a tenant sees
 
-- [`GET /v1/templates`](../templates-list.md) lists the bundles and templates of the calling tenant.
+- [`GET /v1/templates`](../templates-list.md) lists the bundles and templates of the calling tenant, and [`GET /v1/guide`](../guide.md) the same with their examples.
 - A template of another tenant is a `400` for an unknown template, never a `403`, and the list of available templates in the message names only the caller's own. Nothing tells a tenant what others have.
 - [`/health`](../health.md) needs no key, so it lists the built-in templates only, never a tenant or a template of one.
 - The log lines of render and document name the tenant, never a key or a hash.
