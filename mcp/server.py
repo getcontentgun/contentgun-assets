@@ -80,8 +80,7 @@ with icon_color 'text', in the text color, or image_path for a picture shown as 
 Only for a content slide whose template lists no icons, pass an SVG as icon_path, and give either \
 every content slide one or none of them.
 
-{LIMITS} A carousel has at most {MAX_CAROUSEL_SLIDES} slides; Instagram's publishing API takes \
-at most 10."""
+{LIMITS} A carousel has at most {MAX_CAROUSEL_SLIDES} slides."""
 
 
 async def _run(call: Awaitable[T]) -> T:

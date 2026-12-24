@@ -91,6 +91,13 @@ its `INTERNAL_KEY` equal to `TRANSCRIBE_INTERNAL_KEY` here, or to `INTERNAL_KEY`
 empty. `host.docker.internal` reaches a service bound to `127.0.0.1` with Docker Desktop on the
 Mac; on Linux, start the service with `HOST=0.0.0.0`.
 
+With `PUBLISH_BASE_URL=http://host.docker.internal:8050`, `mcp` offers the tools that publish and
+plan posts, see [mcp/remote.md](mcp/remote.md#publishing). `contentgun-publish` runs on the Mac in
+the same way: with `PUBLIC_FILES_URL` set to the address of the tunnel, `ASSETS_BASE_URL` to this
+service, `ASSETS_KEEP_KEY` to the `KEEP_KEY` from here, and its `INTERNAL_KEY` equal to
+`PUBLISH_INTERNAL_KEY` here, or to `INTERNAL_KEY` when that is empty. A post it publishes is a real
+one, on the accounts connected there.
+
 `MCP_PUBLIC_URL` defaults to `PUBLIC_FILES_URL`, because behind the gateway both are the address
 of the tunnel. How to try it with claude.ai is in
 [mcp/remote.md](mcp/remote.md#trying-it-with-claudeai).

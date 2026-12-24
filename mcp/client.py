@@ -2,6 +2,7 @@ import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol, Self
 from urllib.parse import urlsplit
 
@@ -23,6 +24,10 @@ TRANSCRIBE_HINTS = {
     403: "The operator of ContentGun switches transcription on per team; tell the user.",
     503: "This is temporary, retrying in a few minutes is safe.",
 }
+PUBLISH_HINTS = {
+    403: "The operator of ContentGun switches publishing on per team; tell the user.",
+    503: "This is temporary, retrying in a few minutes is safe.",
+}
 TENANT_HEADER = "X-Contentgun-Tenant"
 STORED_PATH = "/o/"
 # Both go into commands the model runs, so nothing beyond these characters may come through.
@@ -30,10 +35,15 @@ TRANSCRIPTION_ID = re.compile(r"tr_[A-Za-z0-9_-]{24}")
 SIGNED_URL = re.compile(
     r"https?://[A-Za-z0-9.-]+(?::[0-9]+)?/t/[A-Za-z0-9._-]+(?:\?language=[A-Za-z0-9,-]+)?"
 )
+POST_ID = re.compile(r"po_[A-Za-z0-9_-]{24}")
 
 
 class AssetsApiError(AssetsError):
-    pass
+    """A request that failed. status is the HTTP status of the answer, None without one."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 class Connection(Protocol):
@@ -96,6 +106,24 @@ class TranscriptionUpload:
     max_seconds: int
 
 
+@dataclass(frozen=True)
+class Target:
+    channel: str
+    status: str
+    published_at: datetime | None
+    permalink: str | None
+    error: str | None
+
+
+@dataclass(frozen=True)
+class Post:
+    id: str
+    text: str
+    publish_at: datetime
+    media: tuple[str, ...]
+    targets: tuple[Target, ...]
+
+
 def _json_object(response: httpx.Response) -> dict[str, Any] | None:
     try:
         body = response.json()
@@ -140,9 +168,16 @@ class ServiceClient:
         )
 
     async def _send(
-        self, method: str, path: str, *, authorized: bool = True, **kwargs: Any
+        self,
+        method: str,
+        path: str,
+        *,
+        authorized: bool = True,
+        timeout_s: float | None = None,
+        **kwargs: Any,
     ) -> httpx.Response:
         base_url = self._config.base_url
+        seconds = timeout_s or self._config.timeout_s
         headers = dict(self._headers) if authorized else {}
         if authorized:
             headers["Authorization"] = f"Bearer {self._config.api_key}"
@@ -150,13 +185,13 @@ class ServiceClient:
             async with httpx.AsyncClient(
                 base_url=base_url,
                 headers=headers,
-                timeout=self._config.timeout_s,
+                timeout=seconds,
                 transport=self._transport,
             ) as client:
                 return await client.request(method, path, **kwargs)
         except httpx.TimeoutException:
             raise AssetsApiError(
-                self._wording.timeout.format(service=base_url, seconds=self._config.timeout_s)
+                self._wording.timeout.format(service=base_url, seconds=seconds)
             ) from None
         except httpx.TransportError:
             raise AssetsApiError(self._wording.unreachable.format(service=base_url)) from None
@@ -165,13 +200,15 @@ class ServiceClient:
         base_url = self._config.base_url
         status = response.status_code
         if status == 401:
-            return AssetsApiError(self._wording.rejected.format(service=base_url))
+            return AssetsApiError(self._wording.rejected.format(service=base_url), status)
         body = _json_object(response)
         message = body.get("error") if body and body.get("ok") is False else None
         if unexpected or status == 200 or not isinstance(message, str):
-            return AssetsApiError(self._wording.unexpected.format(service=base_url, status=status))
+            return AssetsApiError(
+                self._wording.unexpected.format(service=base_url, status=status), status
+            )
         hint = self.hints.get(status)
-        return AssetsApiError(f"{message} {hint}" if hint else message)
+        return AssetsApiError(f"{message} {hint}" if hint else message, status)
 
 
 class AssetsClient(ServiceClient):
@@ -288,3 +325,74 @@ class TranscribeClient(ServiceClient):
         ):
             raise self._failure(response, unexpected=True)
         return TranscriptionUpload(**{name: body[name] for name in fields})
+
+
+def _post(body: Any) -> Post:
+    """A post as contentgun-publish describes it. Raises KeyError, TypeError or ValueError for
+    anything else, a malformed id included: ids go into paths and log lines."""
+    if not POST_ID.fullmatch(body["id"]):
+        raise ValueError("id")
+    return Post(
+        id=body["id"],
+        text=str(body["text"]),
+        publish_at=datetime.fromisoformat(body["publish_at"]),
+        media=tuple(str(url) for url in body["media"]),
+        targets=tuple(
+            Target(
+                channel=str(target["channel"]),
+                status=str(target["status"]),
+                published_at=(
+                    datetime.fromisoformat(target["published_at"])
+                    if target["published_at"]
+                    else None
+                ),
+                permalink=target["permalink"],
+                error=target["error"],
+            )
+            for target in body["targets"]
+        ),
+    )
+
+
+class PublishClient(ServiceClient):
+    """The client of contentgun-publish, which publishes and plans the posts of a tenant."""
+
+    hints = PUBLISH_HINTS
+
+    async def channels(self) -> dict[str, str]:
+        """The name of the connected account by its channel."""
+        response = await self._send("GET", "/v1/channels")
+        body = _json_object(response) if response.status_code == 200 else None
+        try:
+            return {str(entry["channel"]): str(entry["name"]) for entry in body["channels"]}
+        except (KeyError, TypeError):
+            raise self._failure(response) from None
+
+    async def posts(self, params: Mapping[str, str]) -> list[Post]:
+        response = await self._send("GET", "/v1/posts", params=params)
+        body = _json_object(response) if response.status_code == 200 else None
+        try:
+            return [_post(entry) for entry in body["posts"]]
+        except (KeyError, TypeError, ValueError):
+            raise self._failure(response) from None
+
+    async def post(self, post_id: str) -> Post:
+        return self._one(await self._send("GET", f"/v1/posts/{post_id}"))
+
+    async def create(self, body: dict[str, Any], timeout_s: float) -> Post:
+        response = await self._send("POST", "/v1/posts", json=body, timeout_s=timeout_s)
+        return self._one(response, 201)
+
+    async def change(self, post_id: str, body: dict[str, Any], timeout_s: float) -> Post:
+        path = f"/v1/posts/{post_id}"
+        return self._one(await self._send("PATCH", path, json=body, timeout_s=timeout_s))
+
+    async def cancel(self, post_id: str) -> Post:
+        return self._one(await self._send("DELETE", f"/v1/posts/{post_id}"))
+
+    def _one(self, response: httpx.Response, status: int = 200) -> Post:
+        body = _json_object(response) if response.status_code == status else None
+        try:
+            return _post(body["post"])
+        except (KeyError, TypeError, ValueError):
+            raise self._failure(response) from None

@@ -3,7 +3,7 @@ import logging
 import sys
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal, TypeVar
 from urllib.parse import urlsplit
 
@@ -41,13 +41,22 @@ from cards import (
     CarouselClosing,
     CarouselCover,
 )
-from client import AssetsClient, TranscribeClient
+from client import AssetsClient, PublishClient, TranscribeClient
 from errors import AssetsError, ConfigError
 from login import Logins
 from login_pages import add_login_routes
 from logs import configure_logging
 from mailer import Mailer, mailer_for
 from oauth import REQUIRED_SCOPE, SCOPES, Provider
+from publishing import (
+    MAX_HASHTAGS,
+    MAX_IMAGES,
+    MAX_LISTED,
+    MAX_MENTIONS,
+    MAX_TEXT,
+    PUBLISH,
+    Publishing,
+)
 from remote_config import RemoteConfig, load_remote_config
 from remote_tools import REMOTE, TRANSCRIBE, ContentSlide, RemoteTools, Result, Transcriptions
 from version import __version__
@@ -152,8 +161,7 @@ image_upload. {ICONS} Only for a content slide whose template lists no icons, dr
 yourself as icon_svg or pass icon_url or icon_upload, and give either every content slide one or \
 none of them.
 
-{LIMITS} A carousel has at most {MAX_CAROUSEL_SLIDES} slides; Instagram's publishing API takes \
-at most 10."""
+{LIMITS} A carousel has at most {MAX_CAROUSEL_SLIDES} slides."""
 
 TRANSCRIBE_INSTRUCTIONS = """ \
 transcribe_audio turns a recording of speech into plain text: call it, then run the two commands \
@@ -183,11 +191,121 @@ If a command prints HTTP 000 or cannot reach the host, the code execution enviro
 reach this domain: tell the user that it has to be added under "Additional allowed domains" in \
 the settings of Claude, and show the exact output of the command."""
 
+PUBLISH_INSTRUCTIONS = """ \
+publish_now and schedule_post bring rendered images to the team's Instagram account and Facebook \
+page, at once or at a planned time; list_channels shows the accounts and the current time, and \
+list_posts, update_post and cancel_post manage the posts. Publish and plan nothing before the user \
+has seen the texts, the images, the accounts and the time and has agreed. Every time is in \
+Europe/Berlin."""
+
+LIST_CHANNELS = """\
+Show the Instagram account and the Facebook page that ContentGun publishes to for the signed-in \
+team, and the current time in Europe/Berlin. Call it before the first post of a conversation, so \
+that you can name the accounts to the user, and whenever you need the current time, for example \
+for "in 15 minutes"."""
+
+POST_CONTENT = f"""\
+images takes the URLs of PNGs that render_card or render_carousel returned for this team, within \
+24 hours after rendering: not the PDF and no other address. One image makes a single post, 2 to \
+{MAX_IMAGES} make a carousel in their order. A post keeps its images once it is created, however \
+far ahead it is planned.
+
+instagram_text and facebook_text are the captions. Pass only one of them to post on that channel \
+alone. The same text in both makes one post for both channels. Different texts make two posts \
+with the same images at the same time, each with a post_id of its own.
+
+Instagram takes images from 4:5 to 1.91:1, so no 9:16, and crops a carousel to the format of its \
+first image. It allows {MAX_TEXT["instagram"]} characters, {MAX_HASHTAGS} hashtags and \
+{MAX_MENTIONS} mentions."""
+
+NO_SECOND_POST = """\
+If the call ends without a clear answer, repeat exactly the same call within 10 minutes: it \
+creates no second post. Later, look with list_posts first."""
+
+PUBLISH_NOW = f"""\
+Publish rendered images on the team's Instagram account and Facebook page right now. The post is \
+public at once, and no tool can take it back. Call it only after the user has seen the final \
+texts, the images and the names of the accounts and has then agreed to publish now; a request to \
+write or to render a post is not that agreement. For a later time, use schedule_post. A post that \
+is planned already goes out sooner with update_post: published here, it would appear twice.
+
+{POST_CONTENT}
+
+The tool waits up to a minute for the outcome and returns the status of every channel, with the \
+link once the post is out. Give the user the links. Where a channel is still in progress, failed \
+or unknown, notes in the answer says what to do; never publish again on your own.
+
+{NO_SECOND_POST}"""
+
+SCHEDULE_POST = f"""\
+Plan one post with rendered images for the team's Instagram account and Facebook page. It goes \
+out by itself at publish_at. Call it only after the user has agreed to the texts, the images, the \
+accounts and the time. For several posts, such as a whole day, first show the user the complete \
+plan once, with all of that for every post; after the user's OK, make one call per post without \
+asking again.
+
+{POST_CONTENT}
+
+Returns the post_id and the time of every post. Tell the user that time; it is in Europe/Berlin.
+
+{NO_SECOND_POST}"""
+
+LIST_POSTS = f"""\
+List the team's posts in the order of their time, planned and published, from today on unless \
+from_day says otherwise, at most {MAX_LISTED}. Every post comes with its post_id, its time in \
+Europe/Berlin, the status and the link of every channel, the start of its text and the number of \
+its images. With post_id, the answer is that one post with its whole text and the URLs of its \
+images: read a post that way before you change its text. The answer also has the current time.
+
+scheduled waits for its time, publishing is on its way, published is out, and cancelled was called \
+off. What to do about failed and unknown is in notes."""
+
+UPDATE_POST = """\
+Change a planned post: pass its post_id and only what changes. It works while every channel is \
+scheduled and the post is due in more than a minute. Call it only after the user has agreed to \
+the change. A post with different texts for Instagram and Facebook is two posts: to move it, move \
+both.
+
+To publish a planned post right away, set publish_at to three minutes after the current time from \
+list_channels.
+
+To change the text on only one of two channels, set channels to the other channel, then plan the \
+new text for this one with schedule_post."""
+
+CANCEL_POST = """\
+Call off a planned post, so that it does not go out. Call it only when the user wants that. It \
+works while every channel is scheduled. A post with different texts for Instagram and Facebook is \
+two posts: cancel both. A post that is out can only be deleted on Instagram or Facebook itself."""
+
 READS = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 WRITES = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
+CHANGES = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True)
 WHOAMI = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 HANDLE = "The account's handle, for example @contentgun. Never filled in for you."
 FORMAT = "'4:5' (1080x1350), '1:1' (1080x1080) or '9:16' (1080x1920), as the template offers."
+
+Images = Annotated[
+    list[str],
+    Field(
+        min_length=1,
+        max_length=MAX_IMAGES,
+        description="The URLs of the PNGs from render_card or render_carousel, in their order.",
+    ),
+]
+InstagramText = Annotated[
+    str | None,
+    Field(description="The caption on Instagram. Leave it out to post on Facebook only."),
+]
+FacebookText = Annotated[
+    str | None,
+    Field(description="The text on Facebook. Leave it out to post on Instagram only."),
+]
+PostId = Annotated[str, Field(description="The post_id, as schedule_post or list_posts gives it.")]
+PUBLISH_AT = (
+    "When the post goes out, as YYYY-MM-DDTHH:MM in the local time of Europe/Berlin. Leave the "
+    "offset out, the server knows summer and winter time; a time with an offset is taken as it is. "
+    "At least two minutes ahead. For a time relative to now, take now from list_channels."
+)
 
 
 def _moment(seconds: Any) -> str | None:
@@ -418,6 +536,82 @@ def _add_transcribe_tool(server: MCPServer, transcriptions: Transcriptions) -> N
         return await _run(transcriptions.transcribe_audio(_tenant(), language))
 
 
+def _add_publish_tools(server: MCPServer, publishing: Publishing) -> None:
+    @server.tool(description=LIST_CHANNELS, annotations=READS, structured_output=True)
+    async def list_channels() -> dict[str, Any]:
+        return await _run(publishing.list_channels(_tenant()))
+
+    @server.tool(description=PUBLISH_NOW, annotations=CHANGES, structured_output=True)
+    async def publish_now(
+        images: Images,
+        instagram_text: InstagramText = None,
+        facebook_text: FacebookText = None,
+    ) -> dict[str, Any]:
+        return await _run(publishing.publish_now(_tenant(), images, instagram_text, facebook_text))
+
+    @server.tool(description=SCHEDULE_POST, annotations=WRITES, structured_output=True)
+    async def schedule_post(
+        images: Images,
+        publish_at: Annotated[str, Field(description=PUBLISH_AT)],
+        instagram_text: InstagramText = None,
+        facebook_text: FacebookText = None,
+    ) -> dict[str, Any]:
+        return await _run(
+            publishing.schedule_post(_tenant(), images, publish_at, instagram_text, facebook_text)
+        )
+
+    @server.tool(description=LIST_POSTS, annotations=READS, structured_output=True)
+    async def list_posts(
+        from_day: Annotated[
+            date | None,
+            Field(description="The first day in Europe/Berlin, as YYYY-MM-DD. Defaults to today."),
+        ] = None,
+        to_day: Annotated[
+            date | None,
+            Field(description="The last day, which is included. Without it there is no end."),
+        ] = None,
+        status: Annotated[
+            Literal["scheduled", "publishing", "published", "failed", "unknown", "cancelled"]
+            | None,
+            Field(description="Only posts with this status on at least one channel."),
+        ] = None,
+        post_id: Annotated[
+            str | None,
+            Field(description="Return this one post in full. The other parameters do not count."),
+        ] = None,
+    ) -> dict[str, Any]:
+        return await _run(publishing.list_posts(_tenant(), from_day, to_day, status, post_id))
+
+    @server.tool(description=UPDATE_POST, annotations=CHANGES, structured_output=True)
+    async def update_post(
+        post_id: PostId,
+        publish_at: Annotated[str | None, Field(description=PUBLISH_AT)] = None,
+        text: Annotated[
+            str | None, Field(description="The whole new text, on every channel of this post.")
+        ] = None,
+        channels: Annotated[
+            list[Literal["instagram", "facebook"]] | None,
+            Field(min_length=1, description="The channels the post goes out on from now on."),
+        ] = None,
+        images: Annotated[
+            list[str] | None,
+            Field(
+                min_length=1,
+                max_length=MAX_IMAGES,
+                description="All images of the post in their new order: URLs that list_posts "
+                "returns for this post_id, new ones from render_card or render_carousel, or both.",
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        return await _run(
+            publishing.update_post(_tenant(), post_id, publish_at, text, channels, images)
+        )
+
+    @server.tool(description=CANCEL_POST, annotations=CHANGES, structured_output=True)
+    async def cancel_post(post_id: PostId) -> dict[str, Any]:
+        return await _run(publishing.cancel_post(_tenant(), post_id))
+
+
 def build_app(
     config: RemoteConfig,
     *,
@@ -434,10 +628,15 @@ def build_app(
         accounts = Accounts.from_addresses(config.emails)
     logins = Logins(accounts, clock)
     provider = Provider(config, accounts, logins, clock)
+    instructions = INSTRUCTIONS
+    if config.transcribe is not None:
+        instructions += TRANSCRIBE_INSTRUCTIONS
+    if config.publish is not None:
+        instructions += PUBLISH_INSTRUCTIONS
     server = MCPServer(
         "contentgun",
         title="ContentGun",
-        instructions=INSTRUCTIONS + (TRANSCRIBE_INSTRUCTIONS if config.transcribe else ""),
+        instructions=instructions,
         version=__version__,
         log_level="WARNING",
         auth_server_provider=provider,
@@ -456,6 +655,9 @@ def build_app(
     if config.transcribe is not None:
         client = TranscribeClient(config.transcribe, transport, wording=TRANSCRIBE)
         _add_transcribe_tool(server, Transcriptions(client))
+    if config.publish is not None:
+        client = PublishClient(config.publish, transport, wording=PUBLISH)
+        _add_publish_tools(server, Publishing(client, clock))
     add_login_routes(server, logins, provider.finish, config, mailer or mailer_for(config))
 
     @server.custom_route("/health", methods=["GET"])
@@ -492,6 +694,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     logger.info("Serving %s, rendering through %s", config.public_url, config.base_url)
     if config.transcribe is not None:
         logger.info("Transcribing through %s", config.transcribe.base_url)
+    if config.publish is not None:
+        logger.info("Publishing through %s", config.publish.base_url)
     uvicorn.run(
         app,
         host=arguments.host,

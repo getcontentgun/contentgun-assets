@@ -68,6 +68,8 @@ services:
       MCP_REDIRECT_URIS: ${MCP_REDIRECT_URIS:-}
       TRANSCRIBE_BASE_URL: ${TRANSCRIBE_BASE_URL:-}
       TRANSCRIBE_INTERNAL_KEY: ${TRANSCRIBE_INTERNAL_KEY:-}
+      PUBLISH_BASE_URL: ${PUBLISH_BASE_URL:-}
+      PUBLISH_INTERNAL_KEY: ${PUBLISH_INTERNAL_KEY:-}
       LOG_FORMAT: ${LOG_FORMAT:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"

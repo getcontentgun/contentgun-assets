@@ -38,6 +38,12 @@ The page and the mail are in German for a browser that prefers German, otherwise
 | `create_upload` | A URL that takes one file, and the `curl -T` command that sends it |
 | `whoami` | The signed-in address, its tenant, and until when the sign-in lasts |
 | `transcribe_audio` | Only with `TRANSCRIBE_BASE_URL`: a URL of `contentgun-transcribe` for one recording, the command that uploads it and the command that fetches the transcript, see [Transcription](#transcription) |
+| `list_channels` | Only with `PUBLISH_BASE_URL`, like the five below, see [Publishing](#publishing): the connected Instagram account and Facebook page, and the current time in Berlin |
+| `publish_now` | Publishes rendered images at once, waits up to a minute and answers with the status and the link of every channel |
+| `schedule_post` | Plans a post for a time, which is required |
+| `list_posts` | The planned and published posts, from today on, or one post in full |
+| `update_post` | Changes the time, the text, the channels or the images of a planned post |
+| `cancel_post` | Calls a planned post off |
 
 The tenant always comes from the token: no tool takes one. Every request to the service carries
 `INTERNAL_KEY` and that tenant in `X-Contentgun-Tenant`, so a person sees and renders exactly
@@ -122,6 +128,70 @@ The tool is listed for every tenant. For a tenant without `transcribe = true` in
 the service answers `403`, which reaches Claude as the tool's error with the hint that the operator
 switches transcription on per team. Without `TRANSCRIBE_BASE_URL` the tool does not exist; that is
 also how to take it away again.
+
+### Publishing
+
+With `PUBLISH_BASE_URL` set, the server registers six tools after all others and names them in its
+instructions. They ask `contentgun-publish` with `PUBLISH_INTERNAL_KEY`, or `INTERNAL_KEY` when that
+is empty, and the tenant in `X-Contentgun-Tenant`:
+
+| Tool | Request | Parameters |
+|---|---|---|
+| `list_channels` | `GET /v1/channels` | none |
+| `publish_now` | `POST /v1/posts` without `publish_at`, then `GET /v1/posts/<id>` | `images`, `instagram_text`, `facebook_text` |
+| `schedule_post` | `POST /v1/posts` | the same, and `publish_at`, which is required |
+| `list_posts` | `GET /v1/posts`, with `post_id` `GET /v1/posts/<id>` | `from_day`, `to_day`, `status`, `post_id` |
+| `update_post` | `PATCH /v1/posts/<id>` | `post_id`, `publish_at`, `text`, `channels`, `images` |
+| `cancel_post` | `DELETE /v1/posts/<id>` | `post_id` |
+
+**Texts.** The service knows one text per post. `instagram_text` and `facebook_text` with the same
+text make one post for both channels, different texts make two posts at the same time, each with an
+id of its own. The texts, the images and the connected accounts are checked before the first of the
+two is created. When the second fails all the same, the error names the first one with its status.
+
+**Images.** Only the URLs of PNGs that `render_card` and `render_carousel` returned for the same
+tenant, within 24 hours after rendering, 1 to 20 of them. A created post keeps copies of its own.
+
+**Times.** Every time that goes in or out is one of Europe/Berlin, and the answers name the weekday.
+A time without an offset is the local time there, so nobody has to know whether it is summer or
+winter time; with an offset it is taken as it is. `now` in the answers is the current time, which
+Claude needs for "in 15 minutes".
+
+**Nothing public by accident.** The service publishes at once when a post has no `publish_at`, or
+one of now or up to a minute ago. So `schedule_post` requires the time, and both it and
+`update_post` refuse one that is less than two minutes ahead. `publish_now` cannot be undone: its
+description asks for the user's agreement to the final texts, images and accounts, and it carries
+the hint `destructiveHint`, as `update_post` and `cancel_post` do.
+
+**No post twice.** When no clear answer comes back, the post may exist all the same. The error then
+tells Claude to repeat exactly the same call within 10 minutes: the service answers `409` with the
+id of the post it has, and the tool returns that post. The service compares the text, the images and
+the channels, but not the time. For a post that exists for another time, or lacks one of the
+channels, the tool says so and creates nothing.
+
+**What Instagram refuses.** The service leaves the format of the images, the 30 hashtags and the 20
+mentions to Instagram, which refuses a post only when it is due. The tools count both, and the 2200
+characters, and recognize a 9:16 by its file name, before anything is created or changed.
+
+**Outcomes.** Every channel has a status of its own. `notes` in an answer says what to do when one
+is still in progress, `failed` or `unknown`: look again, create the post again for that channel only,
+or let the user look at the account first.
+
+**Time limits.** Creating or changing a post may take 120 seconds, because the service has every
+image kept first. `publish_now` then looks every three seconds for up to 60 seconds. Creating and
+waiting end together after 200 seconds, because claude.ai gives up on a tool after 240. A post
+without an outcome by then is no error: the answer names its id.
+
+`list_posts` shows at most 50 posts with the start of their text, and says how many it left out.
+With `post_id` it shows one post with its whole text and the URLs of its images.
+
+claude.ai asks the user before every call until a tool is set to "Always allow" in the settings of
+the connector. To plan a whole day in one go, set `schedule_post` to that; `publish_now` is better
+left as it is.
+
+The tools are listed for every tenant. For a tenant without `publish = true` in the tenants file the
+service answers `403`, which reaches Claude with the hint that the operator switches publishing on
+per team. Without `PUBLISH_BASE_URL` the tools do not exist.
 
 ### Failures
 
@@ -214,9 +284,11 @@ The server reads its settings from the environment only, never from `.env`.
 | `MCP_ACCESS_MINUTES` | no | Lifetime of an access token, 1 to 1440, default 60 |
 | `MCP_REDIRECT_URIS` | no | Further allowed callbacks, `https://` addresses, comma-separated |
 | `MCP_IMPRINT_URL`, `MCP_PRIVACY_URL` | no | Links in the footer of the sign-in page |
-| `ASSETS_TIMEOUT_S` | no | Time for one request to the service and to the transcription service, default 30 |
+| `ASSETS_TIMEOUT_S` | no | Time for one request to the service, the transcription service and the publishing service, default 30. Creating or changing a post has 120 seconds instead |
 | `TRANSCRIBE_BASE_URL` | no | Address of `contentgun-transcribe`, such as `http://transcribe:8040`. Without it there is no `transcribe_audio` |
 | `TRANSCRIBE_INTERNAL_KEY` | no | The `INTERNAL_KEY` of the transcription service, at least 32 characters, not `MCP_SECRET`. Empty takes `INTERNAL_KEY` |
+| `PUBLISH_BASE_URL` | no | Address of `contentgun-publish`, such as `http://publish:8050`. Without it there are no tools for posts |
+| `PUBLISH_INTERNAL_KEY` | no | The `INTERNAL_KEY` of the publishing service, at least 32 characters, not `MCP_SECRET`. Empty takes `INTERNAL_KEY` |
 | `LOG_FORMAT` | no | `text` (default), lines on stderr, or `json`, one JSON object per line on stdout, see [../events/README.md](../events/README.md) |
 
 A missing or invalid setting stops the start with a sentence that names it.
@@ -297,9 +369,10 @@ form of the service's lines, see [../events/README.md](../events/README.md). It 
 registrations by the host of their callback, codes sent and held back, completed sign-ins and
 refused renewals with their reason, each with the tenant and the address masked to its first
 letter and domain (`t…@acme.example`). At start and after every change of the tenants file it
-logs how many addresses and domains it read, and each domain with its tenant. It never logs a
-token, a code, a client secret, `MCP_SECRET` or a full address, and an address that belongs to no
-tenant not at all.
+logs how many addresses and domains it read, and each domain with its tenant. A post that is
+created, changed or cancelled gets a line with its tenant and its id. It never logs a token, a
+code, a client secret, `MCP_SECRET`, the text of a post, the URL of an image or a full address, and
+an address that belongs to no tenant not at all.
 
 ## Limits
 
@@ -330,8 +403,9 @@ people who are not listed; listing them takes them out of its reach.
 |---|---|
 | `remote_server.py` | `build_app()`, the descriptions of the tools, `/health` and `main()` |
 | `remote_tools.py` | What the tools do, without the SDK, and the wording of failures |
+| `publishing.py` | The same for the tools that publish and plan posts |
 | `cards.py` | What both servers share: the limits, the carousel models, the bodies of cards and carousels |
-| `client.py` | The HTTP clients of the service and of `contentgun-transcribe` on a shared base; the one of the service is shared with the local server |
+| `client.py` | The HTTP clients of the service, of `contentgun-transcribe` and of `contentgun-publish` on a shared base; the one of the service is shared with the local server |
 | `preview.py` | The JPEG preview and the contact sheet, shared with the local server |
 | `remote_config.py` | The settings from the environment |
 | `oauth.py` | The OAuth provider: signed clients, codes and tokens |
@@ -346,5 +420,6 @@ people who are not listed; listing them takes them out of its reach.
 The remote modules import nothing that only the local server uses, and
 `tests/test_mcp_remote_server.py` checks that. The tests run the server in process with `tests/mcp_remote.py`, which plays the steps
 of claude.ai, a mailbox that collects the codes, and a clock that moves forward.
-`tests/test_mcp_remote_tools.py` runs the tools against a fake of the service, and
-`tests/test_mcp_remote_e2e.py` against the real one, with Chromium and storage in memory.
+`tests/test_mcp_remote_tools.py` runs the tools against a fake of the service,
+`tests/test_mcp_remote_publish.py` those for posts against a fake of `contentgun-publish`, and
+`tests/test_mcp_remote_e2e.py` against the real service, with Chromium and storage in memory.

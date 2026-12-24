@@ -249,18 +249,36 @@ def test_the_links_of_the_login_page_must_be_http():
     assert "MCP_PRIVACY_URL must be an http://" in refused(MCP_PRIVACY_URL="contentgun.de")
 
 
-def test_without_transcribe_base_url_there_is_no_transcription():
-    assert load().transcribe is None
-    assert load(TRANSCRIBE_INTERNAL_KEY="t" * 40).transcribe is None
+@pytest.mark.parametrize("name", ["TRANSCRIBE", "PUBLISH"])
+def test_without_its_address_a_further_service_is_off(name):
+    assert getattr(load(), name.lower()) is None
+    assert getattr(load(**{f"{name}_INTERNAL_KEY": "t" * 40}), name.lower()) is None
 
 
-def test_transcription_uses_the_internal_key_unless_it_has_one_of_its_own():
-    config = load(TRANSCRIBE_BASE_URL="http://transcribe:8040/", ASSETS_TIMEOUT_S="12")
-    assert config.transcribe.base_url == "http://transcribe:8040"
-    assert config.transcribe.api_key == "k" * 40
-    assert config.transcribe.timeout_s == 12.0
-    own = load(TRANSCRIBE_BASE_URL="http://transcribe:8040", TRANSCRIBE_INTERNAL_KEY="t" * 40)
-    assert own.transcribe.api_key == "t" * 40
+@pytest.mark.parametrize(
+    ("name", "address"),
+    [("TRANSCRIBE", "http://transcribe:8040"), ("PUBLISH", "http://publish:8050")],
+)
+def test_a_further_service_uses_the_internal_key_unless_it_has_one_of_its_own(name, address):
+    config = load(**{f"{name}_BASE_URL": f"{address}/", "ASSETS_TIMEOUT_S": "12"})
+    service = getattr(config, name.lower())
+    assert (service.base_url, service.api_key, service.timeout_s) == (address, "k" * 40, 12.0)
+    own = load(**{f"{name}_BASE_URL": address, f"{name}_INTERNAL_KEY": "t" * 40})
+    assert getattr(own, name.lower()).api_key == "t" * 40
+
+
+def test_the_further_services_do_not_share_their_settings():
+    config = load(
+        TRANSCRIBE_BASE_URL="http://transcribe:8040",
+        TRANSCRIBE_INTERNAL_KEY="t" * 40,
+        PUBLISH_BASE_URL="http://publish:8050",
+        PUBLISH_INTERNAL_KEY="p" * 40,
+    )
+    assert (config.transcribe.base_url, config.transcribe.api_key) == (
+        "http://transcribe:8040",
+        "t" * 40,
+    )
+    assert (config.publish.base_url, config.publish.api_key) == ("http://publish:8050", "p" * 40)
 
 
 @pytest.mark.parametrize(
@@ -269,13 +287,24 @@ def test_transcription_uses_the_internal_key_unless_it_has_one_of_its_own():
         ({"TRANSCRIBE_BASE_URL": "transcribe:8040"}, "TRANSCRIBE_BASE_URL must be an http://"),
         (
             {"TRANSCRIBE_BASE_URL": "http://transcribe:8040", "TRANSCRIBE_INTERNAL_KEY": "short"},
-            "TRANSCRIBE_INTERNAL_KEY must be at least 32 characters",
+            "TRANSCRIBE_INTERNAL_KEY must be at least 32 characters long, like the INTERNAL_KEY "
+            "of the transcription service.",
         ),
         (
             {"TRANSCRIBE_BASE_URL": "http://transcribe:8040", "TRANSCRIBE_INTERNAL_KEY": "s" * 40},
             "MCP_SECRET must not be TRANSCRIBE_INTERNAL_KEY.",
         ),
+        ({"PUBLISH_BASE_URL": "publish:8050"}, "PUBLISH_BASE_URL must be an http://"),
+        (
+            {"PUBLISH_BASE_URL": "http://publish:8050", "PUBLISH_INTERNAL_KEY": "short"},
+            "PUBLISH_INTERNAL_KEY must be at least 32 characters long, like the INTERNAL_KEY of "
+            "the publishing service.",
+        ),
+        (
+            {"PUBLISH_BASE_URL": "http://publish:8050", "PUBLISH_INTERNAL_KEY": "s" * 40},
+            "MCP_SECRET must not be PUBLISH_INTERNAL_KEY.",
+        ),
     ],
 )
-def test_a_wrong_transcription_setting_stops_the_start(changes, message):
+def test_a_wrong_setting_of_a_further_service_stops_the_start(changes, message):
     assert message in refused(**changes)

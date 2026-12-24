@@ -45,7 +45,7 @@ default_template = "studio-cards/card"
 | `emails` | no | Email addresses of the tenant, kept in lower case. The service only checks their form and that no two tenants share one; the [remote MCP server](../mcp/remote.md) signs people in with them |
 | `domains` | no | Mail domains of the tenant, such as `acme.example`, kept in lower case: every address of such a domain may sign in through the [remote MCP server](../mcp/remote.md), but none of its subdomains. An address in `emails` of another tenant still belongs to that tenant. The service only checks their form and that no two tenants share one |
 | `transcribe` | no | `true` lets the tenant transcribe recordings with `contentgun-transcribe`, through the API and the [remote MCP server](../mcp/remote.md). Without the key, `false`. The service only checks that it is `true` or `false`; the transcription service reads it from the same file |
-| `publish` | no | `true` lets the tenant publish posts with `contentgun-publish`. Without the key, `false`. The service only checks that it is `true` or `false`; the publishing service reads it from the same file |
+| `publish` | no | `true` lets the tenant publish posts with `contentgun-publish`, through the API and the [remote MCP server](../mcp/remote.md). Without the key, `false`. The service only checks that it is `true` or `false`; the publishing service reads it from the same file |
 | `bundles` | no | The bundles the tenant may use, its own and built-in ones by name. Without the key it may use all of them |
 | `default_template` | no | The template id a request without `template` gets. Without the key, `DEFAULT_TEMPLATE` |
 

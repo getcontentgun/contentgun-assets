@@ -11,7 +11,7 @@ from PIL import Image
 
 from app.schemas import RESERVED_KEYS
 from cards import LIMITS
-from remote_config import TranscribeSettings
+from remote_config import ServiceSettings
 from remote_server import RENDER_CARD, RENDER_CAROUSEL
 from remote_tools import DOWNLOAD, HOW_IT_WORKS, NO_PREVIEW, REMOTE, RESERVED
 from tests.mcp_remote import (
@@ -621,7 +621,7 @@ async def test_rendering_logs_no_url(caplog):
 
 
 def transcribing(**changes):
-    settings = TranscribeSettings("http://transcribe.test", TRANSCRIBE_KEY, 5.0)
+    settings = ServiceSettings("http://transcribe.test", TRANSCRIBE_KEY, 5.0)
     return remote_config(transcribe=settings, **changes)
 
 

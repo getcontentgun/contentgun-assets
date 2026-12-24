@@ -34,6 +34,7 @@ REMOTE = {
     "mailer",
     "oauth",
     "preview",
+    "publishing",
     "remote_config",
     "remote_server",
     "remote_tools",

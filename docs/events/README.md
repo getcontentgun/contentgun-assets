@@ -47,7 +47,7 @@ uvicorn's access log names the path of every request, and the paths of `PUT /u/<
 
 Beyond that, neither service logs a key or its hash, a token, a sign-in code, a client secret, a
 storage credential, a URL the service hands out, a URL a caller sent or the addresses it resolved
-to, the text of a card, or a full email address.
+to, the text of a card or a post, or a full email address.
 
 ## Lines that are no JSON
 

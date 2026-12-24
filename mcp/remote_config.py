@@ -38,7 +38,9 @@ class SmtpSettings:
 
 
 @dataclass(frozen=True)
-class TranscribeSettings:
+class ServiceSettings:
+    """Where a further ContentGun service is and the internal key it takes."""
+
     base_url: str
     api_key: str
     timeout_s: float
@@ -61,7 +63,8 @@ class RemoteConfig:
     imprint_url: str | None
     privacy_url: str | None
     log_format: str = "text"
-    transcribe: TranscribeSettings | None = None
+    transcribe: ServiceSettings | None = None
+    publish: ServiceSettings | None = None
 
     @property
     def resource_url(self) -> str:
@@ -192,6 +195,36 @@ def _addresses(value: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(addresses))
 
 
+def _service(
+    environ: Mapping[str, str],
+    prefix: str,
+    kind: str,
+    example: str,
+    *,
+    api_key: str,
+    secret: str,
+    timeout_s: float,
+) -> ServiceSettings | None:
+    """The settings of a further service, or None without its address. Without a key of its own
+    it gets the one of the assets service."""
+    base_url = _value(environ, f"{prefix}_BASE_URL")
+    if not base_url:
+        return None
+    own_key = _value(environ, f"{prefix}_INTERNAL_KEY") or api_key
+    if len(own_key) < MIN_INTERNAL_KEY_LENGTH:
+        raise ConfigError(
+            f"{prefix}_INTERNAL_KEY must be at least {MIN_INTERNAL_KEY_LENGTH} characters long, "
+            f"like the INTERNAL_KEY of the {kind} service."
+        )
+    if own_key == secret:
+        raise ConfigError(f"MCP_SECRET must not be {prefix}_INTERNAL_KEY.")
+    return ServiceSettings(
+        base_url=_http_url(base_url.rstrip("/"), f"{prefix}_BASE_URL", example),
+        api_key=own_key,
+        timeout_s=timeout_s,
+    )
+
+
 def load_remote_config(environ: Mapping[str, str] = os.environ) -> RemoteConfig:
     public_url = _public_url(_required(environ, "MCP_PUBLIC_URL"))
 
@@ -279,24 +312,11 @@ def load_remote_config(environ: Mapping[str, str] = os.environ) -> RemoteConfig:
     if log_format not in LOG_FORMATS:
         raise ConfigError("LOG_FORMAT must be text or json.")
 
-    transcribe = None
-    raw_transcribe = _value(environ, "TRANSCRIBE_BASE_URL")
-    if raw_transcribe:
-        transcribe_key = _value(environ, "TRANSCRIBE_INTERNAL_KEY") or api_key
-        if len(transcribe_key) < MIN_INTERNAL_KEY_LENGTH:
-            raise ConfigError(
-                f"TRANSCRIBE_INTERNAL_KEY must be at least {MIN_INTERNAL_KEY_LENGTH} characters "
-                "long, like the INTERNAL_KEY of the transcription service."
-            )
-        if transcribe_key == secret:
-            raise ConfigError("MCP_SECRET must not be TRANSCRIBE_INTERNAL_KEY.")
-        transcribe = TranscribeSettings(
-            base_url=_http_url(
-                raw_transcribe.rstrip("/"), "TRANSCRIBE_BASE_URL", "http://transcribe:8040"
-            ),
-            api_key=transcribe_key,
-            timeout_s=timeout_s,
-        )
+    shared = {"api_key": api_key, "secret": secret, "timeout_s": timeout_s}
+    transcribe = _service(
+        environ, "TRANSCRIBE", "transcription", "http://transcribe:8040", **shared
+    )
+    publish = _service(environ, "PUBLISH", "publishing", "http://publish:8050", **shared)
 
     return RemoteConfig(
         public_url=public_url,
@@ -315,4 +335,5 @@ def load_remote_config(environ: Mapping[str, str] = os.environ) -> RemoteConfig:
         privacy_url=links["MCP_PRIVACY_URL"],
         log_format=log_format,
         transcribe=transcribe,
+        publish=publish,
     )
