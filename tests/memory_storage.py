@@ -26,6 +26,16 @@ class MemoryStorage:
             StoredObject(key, len(data), content_type, dict(metadata)),
         )
 
+    def copy(
+        self, source: str, target: str, content_type: str, metadata: Mapping[str, str]
+    ) -> bool:
+        assert source != target, "A copy of an object onto itself has lost data in Ceph."
+        data = self.get(source)
+        if data is None:
+            return False
+        self.put(target, data, content_type, metadata)
+        return True
+
     def head(self, key: str) -> StoredObject | None:
         self._check()
         found = self.objects.get(key)

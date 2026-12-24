@@ -15,7 +15,7 @@ from app.config import ROOT_DIR, Settings
 from app.logs import JsonFormatter, log_handler
 from app.request_id import RequestIdFilter, request_id_var
 from logs import JsonFormatter as RemoteJsonFormatter
-from tests.conftest import ACME, image_base64, tenant_auth
+from tests.conftest import ACME, KEEP_KEY, bearer, image_base64, tenant_auth
 
 FIELDS = {"time", "level", "logger", "msg"}
 PNG = base64.b64decode(image_base64())
@@ -246,9 +246,16 @@ async def test_uploads_and_stored_results_leave_no_path_in_the_log(
     output = urlsplit(saved.url).path
     assert (await storage_client.get(output)).status_code == 200
     assert (await storage_client.head(output)).status_code == 200
+    kept = await storage_client.post(
+        "/v1/files/keep",
+        headers=bearer(KEEP_KEY) | {"X-Contentgun-Tenant": ACME},
+        json={"url": saved.url, "until": saved.expires_at + 86_400},
+    )
+    assert (await storage_client.get(urlsplit(kept.json()["url"]).path)).status_code == 200
     logged = [entry.getMessage() for entry in caplog.records]
     assert any("Upload received" in line for line in logged)
-    secrets = ("/u/", "/o/", upload.split("/")[-1], output.split("/")[-2])
+    assert any("File kept" in line for line in logged)
+    secrets = ("/u/", "/o/", "/p/", upload.split("/")[-1], output.split("/")[-2], KEEP_KEY)
     for line in logged:
         for secret in secrets:
             assert secret not in line, line

@@ -15,6 +15,7 @@ TENANTS = {
         "emails": [" Team@Acme.example ", "ops@acme.example"],
         "domains": [" Acme.Example "],
         "transcribe": True,
+        "publish": True,
     },
     "studio": {
         "api_keys": [key_hash("studio-key")],

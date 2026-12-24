@@ -30,6 +30,7 @@ api_keys = ["sha256:3f0a…"]
 emails = ["freelancer@mail.example"]
 domains = ["acme.example"]
 transcribe = true
+publish = true
 
 [tenants.studio]
 api_keys = ["sha256:9c41…", "sha256:07be…"]
@@ -44,6 +45,7 @@ default_template = "studio-cards/card"
 | `emails` | no | Email addresses of the tenant, kept in lower case. The service only checks their form and that no two tenants share one; the [remote MCP server](../mcp/remote.md) signs people in with them |
 | `domains` | no | Mail domains of the tenant, such as `acme.example`, kept in lower case: every address of such a domain may sign in through the [remote MCP server](../mcp/remote.md), but none of its subdomains. An address in `emails` of another tenant still belongs to that tenant. The service only checks their form and that no two tenants share one |
 | `transcribe` | no | `true` lets the tenant transcribe recordings with `contentgun-transcribe`, through the API and the [remote MCP server](../mcp/remote.md). Without the key, `false`. The service only checks that it is `true` or `false`; the transcription service reads it from the same file |
+| `publish` | no | `true` lets the tenant publish posts with `contentgun-publish`. Without the key, `false`. The service only checks that it is `true` or `false`; the publishing service reads it from the same file |
 | `bundles` | no | The bundles the tenant may use, its own and built-in ones by name. Without the key it may use all of them |
 | `default_template` | no | The template id a request without `template` gets. Without the key, `DEFAULT_TEMPLATE` |
 
@@ -145,7 +147,7 @@ any other caller.
 - A template of another tenant is a `400` for an unknown template, never a `403`, and the list of available templates in the message names only the caller's own. Nothing tells a tenant what others have.
 - [`/health`](../health.md) needs no key, so it lists the built-in templates only, never a tenant or a template of one.
 - The log lines of render and document name the tenant, never a key or a hash.
-- Uploads and stored results belong to their tenant: an upload of another tenant is an unknown upload, and the bucket keeps them below `uploads/<tenant>/` and `outputs/<tenant>/`.
+- Uploads and stored results belong to their tenant: an upload of another tenant is an unknown upload, and the bucket keeps them below `uploads/<tenant>/`, `outputs/<tenant>/` and, for the copies kept for posts, `posts/<tenant>/`.
 - The [debug routes](../debug-index.md), unauthenticated and for development only, take the tenant as a query parameter.
 
 ## Startup validation
@@ -160,10 +162,10 @@ fault:
 - an entry in `api_keys` is no `sha256:` hash, or a hash appears twice, in one tenant or in two
 - an email address is malformed or belongs to two tenants
 - a domain is malformed or belongs to two tenants; an address under the domain of a tenant may still be listed, at that tenant or another one
-- `transcribe` is not `true` or `false`
+- `transcribe` or `publish` is not `true` or `false`
 - `bundles` is empty or names a bundle that is neither the tenant's own nor built in
 - a tenant has no default template it can use
-- `INTERNAL_KEY` is shorter than 32 characters or is a key of a tenant
+- `INTERNAL_KEY` or [`KEEP_KEY`](../authentication.md#the-keep-key) is shorter than 32 characters or is a key of a tenant, or both have the same value
 - `BUNDLES_DIR` does not exist or names the folder of the built-in bundles
 - a folder in `BUNDLES_DIR` belongs to no tenant, or is a bundle itself
 - a bundle of a tenant has the name of a built-in bundle

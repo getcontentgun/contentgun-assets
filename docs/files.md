@@ -1,11 +1,16 @@
-# GET /o/…
+# GET /o/… and GET /p/…
 
-Serves a result that [`POST /v1/render`](render.md#output-as-a-url) or
-[`POST /v1/document`](document.md) stored with `"output": "url"`. The URL comes from their answer
-and is used as it is:
+Both serve a file from the bucket, in the same way:
+
+- **`/o/…`** serves a result that [`POST /v1/render`](render.md#output-as-a-url) or
+  [`POST /v1/document`](document.md) stored with `"output": "url"`.
+- **`/p/…`** serves the copy of a result that [`POST /v1/files/keep`](keep.md) keeps for a post.
+
+The URL comes from the answer of these endpoints and is used as it is:
 
 ```
 https://files.contentgun.de/o/<tenant>/<random>/<file name>
+https://files.contentgun.de/p/<tenant>/<random>/<file name>
 ```
 
 No key: the 192 random bits of the URL are the permission, so a URL can go to whoever needs the
@@ -42,5 +47,5 @@ curl -sS -o card.png "https://files.contentgun.de/o/acme/k3E…/demo-card_4x5_1a
 
 ## Notes
 
-- A result is available for `STORAGE_TTL_HOURS`, 24 hours by default; after that its URL is a `404`, even before the lifecycle rule of the bucket deletes it.
-- Only results are served: a URL can never reach an upload or a bundle in the bucket.
+- A result is available for `STORAGE_TTL_HOURS`, 24 hours by default, and a kept copy until the time it is kept for. After that the URL is a `404`, even before the lifecycle rule of the bucket deletes the file.
+- Only results and their copies are served: a URL can never reach an upload or a bundle in the bucket.

@@ -108,6 +108,19 @@ class UploadResponse(BaseModel):
     expires_at: str
 
 
+class KeepRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(max_length=MAX_URL_LENGTH)
+    until: StrictInt
+
+
+class KeptFileResponse(BaseModel):
+    ok: bool = True
+    url: str
+    expires_at: int
+
+
 class TenantSummary(BaseModel):
     name: str
     templates: int

@@ -1,7 +1,7 @@
 # Authentication
 
-All endpoints require a bearer token, except `/health` and the two kinds of file URL, whose
-permission is the URL itself, see [Signed and random URLs](#signed-and-random-urls).
+All endpoints require a bearer token, except `/health` and the file URLs, whose permission is the
+URL itself, see [Signed and random URLs](#signed-and-random-urls).
 
 ```
 Authorization: Bearer <key>
@@ -47,13 +47,28 @@ With a key of a tenant the header is ignored. Details in [Tenants](tenants/READM
 [`POST /v1/admin/reload`](admin-reload.md) takes the internal key alone, without the header: it
 acts on the whole service. Every other key is a `401` there.
 
+## The keep key
+
+`KEEP_KEY` is the key of `contentgun-publish`, which keeps the images of a planned post until the
+post is out. It opens [`POST /v1/files/keep`](keep.md) and is a `401` everywhere else, and no other
+key opens that route, not even the internal key. It sends the tenant along like the internal key:
+
+```
+Authorization: Bearer <KEEP_KEY>
+X-Contentgun-Tenant: <tenant>
+```
+
+It is off while `KEEP_KEY` is empty. It must be at least 32 characters long, and neither
+`INTERNAL_KEY` nor a key of a tenant.
+
 ## Signed and random URLs
 
-With [storage](storage/README.md) two kinds of URL work without a key, because the URL is the
+With [storage](storage/README.md) three kinds of URL work without a key, because the URL is the
 permission:
 
 - **`PUT /u/<token>`** takes one upload. The token names the tenant, the upload and an expiry 15 minutes ahead, signed with a key derived from `S3_SECRET_KEY`; a changed or expired token is a `403`. See [Uploads](uploads.md).
 - **`GET /o/…`** serves a stored result. Its path holds 192 random bits, so it cannot be guessed, and it answers until the result expires. See [`GET /o/…`](files.md).
+- **`GET /p/…`** serves the copy of a result that is kept for a post, until the time it is kept for. Its path is the one of the result, so whoever has the URL of the result can derive it. See [`POST /v1/files/keep`](keep.md).
 
 Hand these URLs only to whoever should upload or fetch the file.
 
@@ -62,8 +77,8 @@ Hand these URLs only to whoever should upload or fetch the file.
 | Status | Body | Description |
 |--------|------|-------------|
 | `401` | `{"ok": false, "error": "Unauthorized."}` | Missing header, wrong scheme, or unknown key. The response carries `WWW-Authenticate: Bearer` |
-| `400` | `{"ok": false, "error": "The internal key needs the header X-Contentgun-Tenant."}` | The internal key without the header |
-| `400` | `{"ok": false, "error": "The header X-Contentgun-Tenant names no known tenant."}` | The internal key with a tenant that does not exist |
+| `400` | `{"ok": false, "error": "The internal key needs the header X-Contentgun-Tenant."}` | The internal key without the header; the keep key gets the same answer in its own name |
+| `400` | `{"ok": false, "error": "The header X-Contentgun-Tenant names no known tenant."}` | The internal key or the keep key with a tenant that does not exist |
 | `500` | `{"ok": false, "error": "API keys are not configured on the server."}` | No key at all: `API_KEYS` empty, no key in the tenants file, no `INTERNAL_KEY` |
 
 A template of another tenant is not an authentication error: it is a `400` for an unknown

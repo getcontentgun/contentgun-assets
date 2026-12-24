@@ -6,7 +6,7 @@
 }
 
 :8080 {
-	@files path /o/* /u/*
+	@files path /o/* /p/* /u/*
 	handle @files {
 		reverse_proxy assets:8010
 	}

@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     api_keys: str = ""
     tenants_file: Path | None = None
     internal_key: str = ""
+    keep_key: str = ""
     debug_routes: bool = False
     strict_fonts: bool = True
     render_concurrency: int = Field(default=2, ge=1, le=16)

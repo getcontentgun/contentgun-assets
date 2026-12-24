@@ -179,7 +179,7 @@ def test_the_gateway_is_pinned_and_published_on_localhost_only():
 def test_the_gateway_sends_the_file_urls_to_the_service_and_the_rest_to_mcp():
     service_port = re.search(r'"--port", "(\d+)"', DOCKERFILE).group(1)
     mcp_port = re.search(r'"--port", "(\d+)"', MCP_DOCKERFILE).group(1)
-    assert re.search(r"^\s+@files path /o/\* /u/\*$", CADDYFILE, re.M)
+    assert re.search(r"^\s+@files path /o/\* /p/\* /u/\*$", CADDYFILE, re.M)
     assert re.search(rf"^\s+reverse_proxy assets:{service_port}$", CADDYFILE, re.M)
     assert re.search(rf"^\s+reverse_proxy mcp:{mcp_port} \{{$", CADDYFILE, re.M)
     assert "/v1" not in CADDYFILE

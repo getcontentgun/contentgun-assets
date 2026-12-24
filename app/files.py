@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, TypeVar
+from weakref import WeakValueDictionary
 
 from app.errors import ApiError
 from app.images import classify_upload
@@ -21,6 +22,9 @@ Kind = Literal["image", "icon"]
 
 OUTPUTS = "outputs"
 UPLOADS = "uploads"
+POSTS = "posts"
+POSTS_DAYS = 200
+MAX_KEEP_DAYS = POSTS_DAYS - 1
 EXPIRES = "expires-at"
 KIND = "kind"
 UPLOAD_URL_SECONDS = 15 * 60
@@ -68,6 +72,12 @@ class SavedOutput:
 
 
 @dataclass(frozen=True)
+class KeptOutput:
+    url: str
+    expires_at: int
+
+
+@dataclass(frozen=True)
 class UploadTicket:
     upload_id: str
     url: str
@@ -84,14 +94,15 @@ class SavedUpload:
 
 
 class Files:
-    """Outputs and uploads in the bucket: where they lie, how long they live, and the signed
-    URLs that let a caller without a key upload one file."""
+    """Outputs, the copies kept for a post, and uploads in the bucket: where they lie, how long
+    they live, and the signed URLs that let a caller without a key upload one file."""
 
     def __init__(self, storage: Storage, public_url: str, ttl_hours: int, secret: str):
         self.storage = storage
         self.ttl_hours = ttl_hours
         self._public_url = public_url.rstrip("/")
         self._key = hmac.new(secret.encode("utf-8"), TOKEN_CONTEXT, hashlib.sha256).digest()
+        self._keeping: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     @property
     def _ttl_seconds(self) -> int:
@@ -108,13 +119,21 @@ class Files:
         return SavedOutput(url=url, expires_at=expires, size=len(data))
 
     async def find_output(self, tenant: str, token: str, file_name: str) -> StoredObject | None:
+        return await self._find(OUTPUTS, tenant, token, file_name)
+
+    async def find_kept(self, tenant: str, token: str, file_name: str) -> StoredObject | None:
+        return await self._find(POSTS, tenant, token, file_name)
+
+    async def _find(
+        self, prefix: str, tenant: str, token: str, file_name: str
+    ) -> StoredObject | None:
         if not (
             NAME.fullmatch(tenant)
             and OUTPUT_TOKEN.fullmatch(token)
             and OUTPUT_NAME.fullmatch(file_name)
         ):
             return None
-        stored = await _run(self.storage.head, f"{OUTPUTS}/{tenant}/{token}/{file_name}")
+        stored = await _run(self.storage.head, f"{prefix}/{tenant}/{token}/{file_name}")
         if stored is None or _expired(stored):
             return None
         return stored
@@ -122,6 +141,53 @@ class Files:
     async def open_output(self, stored: StoredObject) -> Iterator[bytes] | None:
         opened = await _run(self.storage.open, stored.key)
         return None if opened is None else opened[1]
+
+    async def keep_output(self, tenant: str, url: str, until: int) -> KeptOutput:
+        """Keeps the output behind a URL until a time, as a copy whose key follows from that URL.
+        Asking again therefore finds the copy even when the output is gone, and prolongs it. An
+        earlier time never shortens it, since two posts may use one output."""
+        path = url.removeprefix(f"{self._public_url}/o/{tenant}/")
+        token, _, file_name = path.partition("/")
+        if path == url or not (OUTPUT_TOKEN.fullmatch(token) and OUTPUT_NAME.fullmatch(file_name)):
+            raise ApiError(400, f"The URL is no output of tenant {tenant!r}.")
+        if until <= now():
+            raise ApiError(400, "until must be in the future.")
+        if until > now() + MAX_KEEP_DAYS * 86_400:
+            raise ApiError(400, f"until must be at most {MAX_KEEP_DAYS} days ahead.")
+
+        kept_url = f"{self._public_url}/p/{tenant}/{path}"
+        # Two calls at once would both find no copy yet, and the later write would win, even with
+        # the earlier time. The variable keeps the lock alive, which the dictionary holds weakly.
+        lock = self._keeping.setdefault(kept_url, asyncio.Lock())
+        async with lock:
+            kept = await self.find_kept(tenant, token, file_name)
+            if kept is not None and int(kept.metadata[EXPIRES]) >= until:
+                return KeptOutput(url=kept_url, expires_at=int(kept.metadata[EXPIRES]))
+            if not await self._write_kept(kept, tenant, token, file_name, until):
+                raise ApiError(
+                    404,
+                    "The output does not exist or has expired. An output is available for "
+                    f"{self.ttl_hours} hours after it was rendered.",
+                )
+        return KeptOutput(url=kept_url, expires_at=until)
+
+    async def _write_kept(
+        self, kept: StoredObject | None, tenant: str, token: str, file_name: str, until: int
+    ) -> bool:
+        content_type = self.output_type(file_name)
+        metadata = {EXPIRES: str(until)}
+        if kept is None:
+            output = await self.find_output(tenant, token, file_name)
+            target = f"{POSTS}/{tenant}/{token}/{file_name}"
+            return output is not None and await _run(
+                self.storage.copy, output.key, target, content_type, metadata
+            )
+        # Never copied onto itself instead: Ceph has lost the data of objects over 4 MB that way.
+        data = await _run(self.storage.get, kept.key)
+        if data is None:
+            return False
+        await _run(self.storage.put, kept.key, data, content_type, metadata)
+        return True
 
     @staticmethod
     def output_type(file_name: str) -> str:

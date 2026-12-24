@@ -1,6 +1,7 @@
 """Prepares the bucket that S3_BUCKET in .env names: creates it unless it exists, and sets the
-lifecycle rules that delete outputs and uploads once they can no longer be valid. Run it once per
-bucket, against the RustFS of compose.dev.yaml or the bucket of production.
+lifecycle rules that delete outputs, uploads and files kept for posts once they can no longer be
+valid, in place of any rules the bucket had. Run it once per bucket, against the RustFS of
+compose.dev.yaml or the bucket of production, and again when an update changes the rules.
 
 Usage: .venv/bin/python scripts/setup_storage.py
 """
@@ -10,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.files import OUTPUTS, UPLOADS  # noqa: E402
+from app.files import OUTPUTS, POSTS, POSTS_DAYS, UPLOADS  # noqa: E402
 from app.storage import StorageError, s3_storage, storage_settings  # noqa: E402
 
 
@@ -36,18 +37,22 @@ def main() -> int:
         return 1
     print(f"Bucket {storage.location('')} {'created' if created else 'exists already'}.")
 
-    prefixes = [f"{OUTPUTS}/", f"{UPLOADS}/"]
-    days = config.lifecycle_days
+    days = {
+        f"{OUTPUTS}/": config.lifecycle_days,
+        f"{UPLOADS}/": config.lifecycle_days,
+        f"{POSTS}/": POSTS_DAYS,
+    }
+    rules = ", ".join(f"{prefix} after {count} days" for prefix, count in days.items())
     try:
-        storage.expire(prefixes, days)
+        storage.expire(days)
     except StorageError as error:
         print(
-            f"{error}. Set a rule that deletes {' and '.join(prefixes)} after {days} days in the "
-            "console of the storage provider instead.",
+            f"{error}. Set the rules in the console of the storage provider instead, to delete "
+            f"{rules}.",
             file=sys.stderr,
         )
         return 1
-    print(f"Lifecycle rules set: {' and '.join(prefixes)} are deleted after {days} days.")
+    print(f"Lifecycle rules set, to delete {rules}.")
     return 0
 
 

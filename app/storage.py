@@ -41,6 +41,10 @@ class Storage(Protocol):
         self, key: str, data: bytes, content_type: str, metadata: Mapping[str, str]
     ) -> None: ...
 
+    def copy(
+        self, source: str, target: str, content_type: str, metadata: Mapping[str, str]
+    ) -> bool: ...
+
     def head(self, key: str) -> StoredObject | None: ...
 
     def get(self, key: str) -> bytes | None: ...
@@ -104,6 +108,28 @@ class S3Storage:
             )
         except (BotoCoreError, ClientError) as exc:
             raise self._failure("Writing", key, exc) from None
+
+    def copy(
+        self, source: str, target: str, content_type: str, metadata: Mapping[str, str]
+    ) -> bool:
+        """Copies an object inside the bucket and gives the copy a type and metadata of its
+        own. False when there is no source."""
+        try:
+            self.client.copy_object(
+                Bucket=self.bucket,
+                Key=target,
+                CopySource={"Bucket": self.bucket, "Key": source},
+                ContentType=content_type,
+                Metadata=dict(metadata),
+                MetadataDirective="REPLACE",
+            )
+        except ClientError as exc:
+            if _code(exc) in MISSING_CODES:
+                return False
+            raise self._failure("Copying", source, exc) from None
+        except BotoCoreError as exc:
+            raise self._failure("Copying", source, exc) from None
+        return True
 
     def head(self, key: str) -> StoredObject | None:
         try:
@@ -182,16 +208,17 @@ class S3Storage:
             raise self._failure("Creating", "", exc) from None
         return True
 
-    def expire(self, prefixes: list[str], days: int) -> None:
-        """Sets a lifecycle rule per prefix that deletes its objects after the given days."""
+    def expire(self, days: Mapping[str, int]) -> None:
+        """Replaces every lifecycle rule of the bucket with one per prefix, which deletes its
+        objects after the days given for it."""
         rules = [
             {
                 "ID": f"contentgun-{prefix.strip('/')}",
                 "Status": "Enabled",
                 "Filter": {"Prefix": prefix},
-                "Expiration": {"Days": days},
+                "Expiration": {"Days": count},
             }
-            for prefix in prefixes
+            for prefix, count in days.items()
         ]
         try:
             self.client.put_bucket_lifecycle_configuration(

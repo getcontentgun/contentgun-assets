@@ -15,6 +15,7 @@ from tests.conftest import (
     BUNDLE,
     CARD,
     INTERNAL_KEY,
+    KEEP_KEY,
     MINIMAL_TEMPLATE,
     SOLO,
     SOLO_CARD,
@@ -164,6 +165,10 @@ def test_a_tenant_without_keys_has_no_way_in_but_the_internal_key(tmp_path):
             '[tenants.acme]\ntranscribe = "yes"\n',
             "Tenant 'acme' must set transcribe to true or false.",
         ),
+        (
+            "[tenants.acme]\npublish = 1\n",
+            "Tenant 'acme' must set publish to true or false.",
+        ),
         ("[tenants.acme]\nbundles = []\n", "Tenant 'acme' lists no bundle in bundles."),
         (
             '[tenants.acme]\nbundles = ["nope"]\n',
@@ -191,6 +196,7 @@ def test_a_tenant_without_keys_has_no_way_in_but_the_internal_key(tmp_path):
         "email",
         "domains no list",
         "transcribe no boolean",
+        "publish no boolean",
         "empty bundle list",
         "unknown bundle",
         "default no string",
@@ -312,9 +318,33 @@ def test_a_short_internal_key_stops_the_start():
 def test_an_internal_key_that_is_an_api_key_too_stops_the_start():
     key = "k" * 40
     assert refusal(api_keys=(key,), internal_key=key) == (
-        "INTERNAL_KEY is also an API key of tenant 'default'. Give the internal key a value of "
-        "its own."
+        "INTERNAL_KEY is also an API key of tenant 'default'. Give it a value of its own."
     )
+
+
+def test_a_keep_key_needs_a_value_of_its_own():
+    key = "k" * 40
+    assert refusal(keep_key="short") == "KEEP_KEY must be at least 32 characters long."
+    assert refusal(api_keys=(key,), keep_key=key) == (
+        "KEEP_KEY is also an API key of tenant 'default'. Give it a value of its own."
+    )
+    assert refusal(internal_key=key, keep_key=key) == (
+        "KEEP_KEY must not be INTERNAL_KEY. Give it a value of its own."
+    )
+
+
+def test_the_keep_key_authenticates_as_nobody():
+    directory = tenants_for(api_keys=(), internal_key=INTERNAL_KEY, keep_key=KEEP_KEY)
+    assert directory.authenticate(KEEP_KEY) is None
+    assert directory.may_keep(KEEP_KEY) is True
+    assert directory.may_keep(INTERNAL_KEY) is False
+    assert tenants_for(api_keys=(), keep_key=KEEP_KEY).has_keys is False
+
+
+def test_without_a_keep_key_nothing_may_keep():
+    directory = tenants_for()
+    assert directory.keep_key is False
+    assert not any(directory.may_keep(key) for key in ("", KEEP_KEY, *API_KEYS))
 
 
 def test_the_internal_key_alone_is_a_key():
@@ -451,9 +481,10 @@ def test_the_script_hashes_a_key_from_standard_input():
     assert run_script("--hash", stdin=f"{API_KEYS[0]}\n").strip() == key_hash(API_KEYS[0])
 
 
-def test_transcribe_is_off_unless_the_tenants_file_switches_it_on(tmp_path):
-    path = tenants_file(tmp_path, {ACME: {"transcribe": True}, "studio": {}})
+@pytest.mark.parametrize("switch", ["transcribe", "publish"])
+def test_a_switch_is_off_unless_the_tenants_file_sets_it(tmp_path, switch):
+    path = tenants_file(tmp_path, {ACME: {switch: True}, "studio": {}})
     directory = tenants_for(tenants_file=path)
-    assert directory.get(ACME).transcribe is True
-    assert directory.get("studio").transcribe is False
-    assert tenants_for().get(SHORT_FORM_TENANT).transcribe is False
+    assert getattr(directory.get(ACME), switch) is True
+    assert getattr(directory.get("studio"), switch) is False
+    assert getattr(tenants_for().get(SHORT_FORM_TENANT), switch) is False

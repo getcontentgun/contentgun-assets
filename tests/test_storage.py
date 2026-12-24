@@ -99,6 +99,45 @@ def test_put_sends_type_and_metadata(s3):
     storage.put("outputs/acme/t/card.png", b"png", "image/png", {"expires-at": "1"})
 
 
+COPY = {
+    "source": "outputs/acme/secret-token/card.png",
+    "target": "posts/acme/secret-token/card.png",
+    "content_type": "image/png",
+    "metadata": {"expires-at": "9"},
+}
+
+
+def test_copy_gives_the_copy_its_own_type_and_metadata(s3):
+    storage, stubber = s3
+    stubber.add_response(
+        "copy_object",
+        {},
+        {
+            "Bucket": BUCKET,
+            "Key": COPY["target"],
+            "CopySource": {"Bucket": BUCKET, "Key": COPY["source"]},
+            "ContentType": "image/png",
+            "Metadata": {"expires-at": "9"},
+            "MetadataDirective": "REPLACE",
+        },
+    )
+    assert storage.copy(**COPY) is True
+
+
+def test_a_copy_needs_a_source(s3):
+    storage, stubber = s3
+    stubber.add_client_error("copy_object", service_error_code="NoSuchKey", http_status_code=404)
+    assert storage.copy(**COPY) is False
+
+
+def test_a_failed_copy_is_a_storage_error_without_the_random_part(s3):
+    storage, stubber = s3
+    stubber.add_client_error("copy_object", service_error_code="500", http_status_code=500)
+    with pytest.raises(StorageError) as excinfo:
+        storage.copy(**COPY)
+    assert str(excinfo.value) == f"Copying s3://{BUCKET}/outputs/acme/… failed: 500"
+
+
 def test_head_describes_an_object(s3):
     storage, stubber = s3
     stubber.add_response(
@@ -199,20 +238,20 @@ def test_a_missing_bucket_is_created(s3):
     assert storage.ensure_bucket() is True
 
 
-def test_the_lifecycle_rules_expire_each_prefix(s3):
+def test_one_call_sets_the_lifecycle_rules_of_every_prefix(s3):
     storage, stubber = s3
     rules = [
         {
             "ID": f"contentgun-{name}",
             "Status": "Enabled",
             "Filter": {"Prefix": f"{name}/"},
-            "Expiration": {"Days": 2},
+            "Expiration": {"Days": days},
         }
-        for name in ("outputs", "uploads")
+        for name, days in (("outputs", 2), ("posts", 200))
     ]
     stubber.add_response(
         "put_bucket_lifecycle_configuration",
         {},
         {"Bucket": BUCKET, "LifecycleConfiguration": {"Rules": rules}},
     )
-    storage.expire(["outputs/", "uploads/"], 2)
+    storage.expire({"outputs/": 2, "posts/": 200})

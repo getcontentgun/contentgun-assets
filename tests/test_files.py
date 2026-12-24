@@ -1,12 +1,14 @@
+import asyncio
 import base64
 import re
+from dataclasses import replace
 
 import pytest
 
 from app import files as files_module
 from app.config import settings
 from app.errors import ApiError
-from app.files import EXPIRES, KIND, Files
+from app.files import EXPIRES, KIND, MAX_KEEP_DAYS, POSTS_DAYS, Files
 from tests.conftest import FILES_SECRET, FILES_URL, SQUARE_SVG, image_base64
 from tests.memory_storage import MemoryStorage
 
@@ -87,6 +89,129 @@ async def test_a_malformed_output_path_never_reaches_the_storage(
 async def test_an_object_without_an_expiry_is_never_served(files, storage):
     storage.put(f"outputs/acme/{'a' * 32}/{CARD}", PNG, "image/png", {})
     assert await files.find_output("acme", "a" * 32, CARD) is None
+
+
+@pytest.fixture
+async def output(files) -> str:
+    return (await files.save_output("acme", CARD, PNG, "image/png")).url
+
+
+def key_of(url: str) -> str:
+    """The key in the bucket behind the URL of an output or of a kept file."""
+    prefix, path = url.removeprefix(f"{FILES_URL}/").split("/", 1)
+    return {"o": "outputs", "p": "posts"}[prefix] + f"/{path}"
+
+
+async def test_a_kept_output_is_a_copy_with_its_own_expiry(files, storage, output):
+    kept = await files.keep_output("acme", output, NOW + 10 * DAY)
+    assert kept.url == output.replace("/o/", "/p/")
+    assert kept.expires_at == NOW + 10 * DAY
+    data, stored = storage.objects[key_of(kept.url)]
+    assert (data, stored.content_type) == (PNG, "image/png")
+    assert stored.metadata == {EXPIRES: str(NOW + 10 * DAY)}
+    assert storage.objects[key_of(output)][1].metadata == {EXPIRES: str(NOW + DAY)}
+
+
+async def test_a_kept_output_is_prolonged_after_the_output_is_gone(files, storage, clock, output):
+    kept = await files.keep_output("acme", output, NOW + 10 * DAY)
+    del storage.objects[key_of(output)]
+    before = storage.objects[key_of(kept.url)][1]
+    clock["now"] = NOW + 9 * DAY
+    again = await files.keep_output("acme", output, NOW + 30 * DAY)
+    assert (again.url, again.expires_at) == (kept.url, NOW + 30 * DAY)
+    data, stored = storage.objects[key_of(kept.url)]
+    assert data == PNG
+    assert stored == replace(before, metadata={EXPIRES: str(NOW + 30 * DAY)})
+
+    path = kept.url.removeprefix(f"{FILES_URL}/p/").split("/")
+    clock["now"] = NOW + 30 * DAY - 1
+    assert await files.find_kept(*path) is not None
+    clock["now"] = NOW + 30 * DAY
+    assert await files.find_kept(*path) is None
+
+
+async def test_an_earlier_time_never_shortens_a_kept_output(files, storage, output):
+    kept = await files.keep_output("acme", output, NOW + 30 * DAY)
+    before = storage.objects[key_of(kept.url)][1]
+    assert await files.keep_output("acme", output, NOW + 10 * DAY) == kept
+    assert storage.objects[key_of(kept.url)][1] is before
+
+
+async def test_of_several_calls_at_once_the_latest_time_holds(files, storage, output):
+    kept = await asyncio.gather(
+        *(files.keep_output("acme", output, NOW + days * DAY) for days in (30, 10, 20))
+    )
+    assert {entry.expires_at for entry in kept} == {NOW + 30 * DAY}
+    stored = storage.objects[key_of(kept[0].url)][1]
+    assert stored.metadata == {EXPIRES: str(NOW + 30 * DAY)}
+
+
+async def test_an_expired_copy_is_made_again_while_the_output_lasts(files, clock, output):
+    await files.keep_output("acme", output, NOW + 3600)
+    clock["now"] = NOW + 7200
+    assert (await files.keep_output("acme", output, NOW + 5 * DAY)).expires_at == NOW + 5 * DAY
+
+
+async def test_an_expired_output_cannot_be_kept(files, clock, output):
+    await files.keep_output("acme", output, NOW + 2 * DAY)
+    clock["now"] = NOW + 2 * DAY
+    with pytest.raises(ApiError) as excinfo:
+        await files.keep_output("acme", output, NOW + 9 * DAY)
+    assert (excinfo.value.status_code, excinfo.value.message) == (
+        404,
+        "The output does not exist or has expired. An output is available for 24 hours after it "
+        "was rendered.",
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"{FILES_URL}/o/studio/{'a' * 32}/{CARD}",
+        f"https://elsewhere.test/o/acme/{'a' * 32}/{CARD}",
+        f"{FILES_URL}/p/acme/{'a' * 32}/{CARD}",
+        f"{FILES_URL}/u/acme.up_{'a' * 24}.1.{'a' * 43}",
+        f"{FILES_URL}/o/acme/{'a' * 32}/{CARD}?download=1",
+        f"{FILES_URL}/o/acme/{'a' * 32}/x/{CARD}",
+        f"{FILES_URL}/o/acme/../studio/{'a' * 32}/{CARD}",
+        f"{FILES_URL}/o/acme/{'a' * 32}/page.html",
+        f"{FILES_URL}/o/acme/",
+        "",
+    ],
+    ids=[
+        "other tenant",
+        "other host",
+        "kept file",
+        "upload",
+        "query",
+        "deeper",
+        "parent",
+        "other type",
+        "no file",
+        "empty",
+    ],
+)
+async def test_a_url_that_is_no_output_of_the_tenant_never_reaches_the_storage(files, storage, url):
+    storage.failing = True
+    with pytest.raises(ApiError) as excinfo:
+        await files.keep_output("acme", url, NOW + DAY)
+    assert (excinfo.value.status_code, excinfo.value.message) == (
+        400,
+        "The URL is no output of tenant 'acme'.",
+    )
+
+
+async def test_a_kept_output_never_outlives_the_lifecycle_rule(files, output):
+    assert MAX_KEEP_DAYS < POSTS_DAYS
+    for until, message in (
+        (NOW, "until must be in the future."),
+        (NOW + MAX_KEEP_DAYS * DAY + 1, "until must be at most 199 days ahead."),
+    ):
+        with pytest.raises(ApiError) as excinfo:
+            await files.keep_output("acme", output, until)
+        assert (excinfo.value.status_code, excinfo.value.message) == (400, message)
+    latest = NOW + MAX_KEEP_DAYS * DAY
+    assert (await files.keep_output("acme", output, latest)).expires_at == latest
 
 
 def test_the_type_of_an_output_follows_its_name():
@@ -265,6 +390,7 @@ async def test_an_unreachable_storage_is_a_503(files, storage):
         files.find_output("acme", "a" * 32, CARD),
         files.save_upload("acme", upload_id, PNG),
         files.uploads_of("acme").find(upload_id, "image"),
+        files.keep_output("acme", f"{FILES_URL}/o/acme/{'a' * 32}/{CARD}", NOW + DAY),
     ):
         with pytest.raises(ApiError) as excinfo:
             await call

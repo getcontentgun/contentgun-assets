@@ -2,7 +2,7 @@ import hashlib
 import hmac
 import re
 import tomllib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -21,7 +21,7 @@ from app.templating import (
 SHORT_FORM_TENANT = "default"
 FILE_KEYS = frozenset({"tenants"})
 TENANT_KEYS = frozenset(
-    {"api_keys", "emails", "domains", "transcribe", "bundles", "default_template"}
+    {"api_keys", "emails", "domains", "transcribe", "publish", "bundles", "default_template"}
 )
 KEY_HASH = re.compile(r"sha256:([0-9a-fA-F]{64})")
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
@@ -43,6 +43,7 @@ class Tenant:
     emails: tuple[str, ...]
     domains: tuple[str, ...]
     transcribe: bool
+    publish: bool
     registry: TemplateRegistry
 
 
@@ -53,6 +54,7 @@ class _Entry:
     emails: tuple[str, ...]
     domains: tuple[str, ...]
     transcribe: bool
+    publish: bool
     bundles: frozenset[str] | None
     default_template: str | None
 
@@ -70,6 +72,7 @@ class TenantSource:
     tenants_file: Path | None
     api_keys: tuple[str, ...]
     internal_key: str
+    keep_key: str
     default_template: str
 
     def load(self) -> "TenantDirectory":
@@ -79,6 +82,7 @@ class TenantSource:
             tenants_file=self.tenants_file,
             api_keys=self.api_keys,
             internal_key=self.internal_key,
+            keep_key=self.keep_key,
             default_template=self.default_template,
         )
 
@@ -90,6 +94,7 @@ class TenantDirectory:
         builtin: dict[str, Bundle],
         source: TenantSource,
         internal_digest: bytes | None = None,
+        keep_digest: bytes | None = None,
     ):
         self._tenants = tenants
         self._builtin = builtin
@@ -101,6 +106,7 @@ class TenantDirectory:
             credentials.append((Internal.ACCESS, internal_digest))
         self._credentials = tuple(credentials)
         self.internal_key = internal_digest is not None
+        self._keep_digest = keep_digest
 
     @property
     def names(self) -> list[str]:
@@ -147,10 +153,28 @@ class TenantDirectory:
                 found = owner
         return found
 
+    @property
+    def keep_key(self) -> bool:
+        return self._keep_digest is not None
+
+    def may_keep(self, key: str) -> bool:
+        """Whether this is the keep key, which authenticate() does not know: it opens one route
+        and no other."""
+        return self._keep_digest is not None and hmac.compare_digest(
+            key_digest(key), self._keep_digest
+        )
+
 
 def _strings(value: object, key: str, invalid: Callable[[str], RuntimeError]) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise invalid(f"must list its {key} as strings")
+    return value
+
+
+def _switch(raw: dict, key: str, invalid: Callable[[str], RuntimeError]) -> bool:
+    value = raw.get(key, False)
+    if not isinstance(value, bool):
+        raise invalid(f"must set {key} to true or false")
     return value
 
 
@@ -221,9 +245,8 @@ def _entry(
         domain_owners[domain] = name
         domains.append(domain)
 
-    transcribe = raw.get("transcribe", False)
-    if not isinstance(transcribe, bool):
-        raise invalid("must set transcribe to true or false")
+    transcribe = _switch(raw, "transcribe", invalid)
+    publish = _switch(raw, "publish", invalid)
 
     bundles = None
     if "bundles" in raw:
@@ -235,7 +258,16 @@ def _entry(
     default = raw.get("default_template")
     if default is not None and (not isinstance(default, str) or not default.strip()):
         raise invalid("has a default_template that is not a template id")
-    return _Entry(name, tuple(hashes), tuple(emails), tuple(domains), transcribe, bundles, default)
+    return _Entry(
+        name,
+        tuple(hashes),
+        tuple(emails),
+        tuple(domains),
+        transcribe,
+        publish,
+        bundles,
+        default,
+    )
 
 
 def _read_tenants_file(path: Path) -> list[_Entry]:
@@ -265,7 +297,7 @@ def _read_tenants_file(path: Path) -> list[_Entry]:
 
 def _short_form(api_keys: Sequence[str]) -> _Entry:
     digests = tuple(dict.fromkeys(key_digest(key) for key in api_keys))
-    return _Entry(SHORT_FORM_TENANT, digests, (), (), False, None, None)
+    return _Entry(SHORT_FORM_TENANT, digests, (), (), False, False, None, None)
 
 
 def _tenant_folders(
@@ -351,6 +383,22 @@ def _registry(
     return registry
 
 
+def _service_digest(name: str, key: str, tenants: Iterable[Tenant]) -> bytes | None:
+    """The digest of the key a service of ours uses, or None when it is empty."""
+    key = key.strip()
+    if not key:
+        return None
+    if len(key) < MIN_INTERNAL_KEY_LENGTH:
+        raise RuntimeError(f"{name} must be at least {MIN_INTERNAL_KEY_LENGTH} characters long.")
+    digest = key_digest(key)
+    for tenant in tenants:
+        if digest in tenant.key_hashes:
+            raise RuntimeError(
+                f"{name} is also an API key of tenant {tenant.name!r}. Give it a value of its own."
+            )
+    return digest
+
+
 def load_tenants(
     *,
     builtin_dir: Path,
@@ -358,13 +406,20 @@ def load_tenants(
     tenants_file: Path | None,
     api_keys: Sequence[str],
     internal_key: str,
+    keep_key: str,
     default_template: str,
 ) -> TenantDirectory:
     """Every tenant with the keys it authenticates with and the templates it may use: the
     built-in bundles and the bundles of its own folder in bundles_dir, validated once, at
     startup. Without a tenants file, api_keys make up the one tenant 'default'."""
     source = TenantSource(
-        builtin_dir, bundles_dir, tenants_file, tuple(api_keys), internal_key, default_template
+        builtin_dir,
+        bundles_dir,
+        tenants_file,
+        tuple(api_keys),
+        internal_key,
+        keep_key,
+        default_template,
     )
     builtin = load_bundles(builtin_dir) if builtin_dir.is_dir() else {}
 
@@ -387,24 +442,20 @@ def load_tenants(
         own = load_bundles(folder) if folder is not None else {}
         registry = _registry(entry, own, builtin, folder, default_template, tenants_file)
         tenants[entry.name] = Tenant(
-            entry.name, entry.key_hashes, entry.emails, entry.domains, entry.transcribe, registry
+            entry.name,
+            entry.key_hashes,
+            entry.emails,
+            entry.domains,
+            entry.transcribe,
+            entry.publish,
+            registry,
         )
 
-    internal_digest = None
-    internal_key = internal_key.strip()
-    if internal_key:
-        if len(internal_key) < MIN_INTERNAL_KEY_LENGTH:
-            raise RuntimeError(
-                f"INTERNAL_KEY must be at least {MIN_INTERNAL_KEY_LENGTH} characters long."
-            )
-        internal_digest = key_digest(internal_key)
-        for tenant in tenants.values():
-            if internal_digest in tenant.key_hashes:
-                raise RuntimeError(
-                    f"INTERNAL_KEY is also an API key of tenant {tenant.name!r}. Give the internal "
-                    "key a value of its own."
-                )
-    return TenantDirectory(tenants, builtin, source, internal_digest)
+    internal_digest = _service_digest("INTERNAL_KEY", internal_key, tenants.values())
+    keep_digest = _service_digest("KEEP_KEY", keep_key, tenants.values())
+    if keep_digest is not None and keep_digest == internal_digest:
+        raise RuntimeError("KEEP_KEY must not be INTERNAL_KEY. Give it a value of its own.")
+    return TenantDirectory(tenants, builtin, source, internal_digest, keep_digest)
 
 
 def configured_source() -> TenantSource:
@@ -414,6 +465,7 @@ def configured_source() -> TenantSource:
         tenants_file=settings.tenants_file,
         api_keys=tuple(settings.api_key_list),
         internal_key=settings.internal_key,
+        keep_key=settings.keep_key,
         default_template=settings.default_template,
     )
 

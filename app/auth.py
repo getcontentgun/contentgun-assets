@@ -18,6 +18,16 @@ def _bearer(authorization: str | None) -> str:
     return presented
 
 
+def _named_tenant(directory: TenantDirectory, header: str | None, key: str) -> Tenant:
+    name = (header or "").strip()
+    if not name:
+        raise ApiError(400, f"The {key} needs the header {TENANT_HEADER}.")
+    tenant = directory.find(name)
+    if tenant is None:
+        raise ApiError(400, f"The header {TENANT_HEADER} names no known tenant.")
+    return tenant
+
+
 async def current_tenant(
     request: Request,
     authorization: str | None = Header(default=None),
@@ -32,17 +42,25 @@ async def current_tenant(
         raise ApiError(401, "Unauthorized.", UNAUTHORIZED_HEADERS)
     if match is not Internal.ACCESS:
         return match
-
-    name = (tenant_header or "").strip()
-    if not name:
-        raise ApiError(400, f"The internal key needs the header {TENANT_HEADER}.")
-    tenant = directory.find(name)
-    if tenant is None:
-        raise ApiError(400, f"The header {TENANT_HEADER} names no known tenant.")
-    return tenant
+    return _named_tenant(directory, tenant_header, "internal key")
 
 
 CurrentTenant = Annotated[Tenant, Depends(current_tenant)]
+
+
+async def keeping_tenant(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    tenant_header: str | None = Header(default=None, alias=TENANT_HEADER),
+) -> Tenant:
+    """The tenant the keep key names. No other key opens the route that keeps files."""
+    directory: TenantDirectory = request.app.state.tenants
+    if not directory.may_keep(_bearer(authorization)):
+        raise ApiError(401, "Unauthorized.", UNAUTHORIZED_HEADERS)
+    return _named_tenant(directory, tenant_header, "keep key")
+
+
+KeepingTenant = Annotated[Tenant, Depends(keeping_tenant)]
 
 
 async def internal_access(

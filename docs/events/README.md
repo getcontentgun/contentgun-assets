@@ -36,8 +36,8 @@ formatter.
 
 ## No access log
 
-uvicorn's access log names the path of every request, and the paths of `PUT /u/<token>` and
-`GET /o/…` are the URLs the service hands out. Neither service writes one:
+uvicorn's access log names the path of every request, and the paths of `PUT /u/<token>`,
+`GET /o/…` and `GET /p/…` are the URLs the service hands out. Neither service writes one:
 
 - The image of the service starts uvicorn with `--no-access-log`, and with `json` the service
   switches it off itself as well, whatever the command line says.

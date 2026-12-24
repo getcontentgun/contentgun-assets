@@ -124,7 +124,8 @@ if not directory.has_keys:
         "    or name a tenants file in TENANTS_FILE, see docs/tenants/README.md"
     )
 internal = "on" if directory.internal_key else "off"
-print(f"{directory.key_count} API key(s), internal key {internal}")
+keep = "on" if directory.keep_key else "off"
+print(f"{directory.key_count} API key(s), internal key {internal}, keep key {keep}")
 print(", ".join(f"{t.name} with {len(t.registry.ids)} templates" for t in directory.tenants))
 print("tenants_file" if settings.tenants_file else "api_keys")
 print(settings.bundles_dir.resolve() if settings.bundles_dir else "")

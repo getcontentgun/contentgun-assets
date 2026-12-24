@@ -23,6 +23,7 @@ API_KEYS = ("test-key", "second-key")
 os.environ["API_KEYS"] = ",".join(API_KEYS)
 os.environ["TENANTS_FILE"] = ""
 os.environ["INTERNAL_KEY"] = ""
+os.environ["KEEP_KEY"] = ""
 os.environ["BUNDLES_DIR"] = ""
 os.environ["DEBUG_ROUTES"] = "true"
 os.environ["STRICT_FONTS"] = "true"
@@ -181,6 +182,7 @@ def tenants_for(
     tenants_file: Path | None = None,
     api_keys: tuple[str, ...] | None = None,
     internal_key: str = "",
+    keep_key: str = "",
     default_template: str = CARD,
 ) -> TenantDirectory:
     """The tenants as the service loads them; without a tenants file, from the keys of the suite."""
@@ -192,6 +194,7 @@ def tenants_for(
         tenants_file=tenants_file,
         api_keys=api_keys,
         internal_key=internal_key,
+        keep_key=keep_key,
         default_template=default_template,
     )
 
@@ -270,6 +273,7 @@ ACME, STUDIO, SOLO = "acme", "studio", "solo"
 ACME_CARD, STUDIO_CARD, SOLO_CARD = "acme-brand/card", "studio-cards/card", "solo-cards/card"
 TENANT_KEYS = {ACME: "acme-key", STUDIO: "studio-key", SOLO: "solo-key"}
 INTERNAL_KEY = "internal-key-of-the-test-suite-0123456789"
+KEEP_KEY = "keep-key-of-the-test-suite-0123456789"
 
 
 def bearer(key: str) -> dict[str, str]:
@@ -326,10 +330,15 @@ def files_of(storage: MemoryStorage) -> Files:
 
 @pytest.fixture(scope="module")
 def storage_app(tmp_path_factory):
-    """The three tenants of tenant_app, with storage."""
+    """The three tenants of tenant_app, with storage and the keep key."""
     bundles, tenants_file = write_tenants(tmp_path_factory.mktemp("storage-tenants"))
     return create_app(
-        tenants_for(bundles_dir=bundles, tenants_file=tenants_file, internal_key=INTERNAL_KEY),
+        tenants_for(
+            bundles_dir=bundles,
+            tenants_file=tenants_file,
+            internal_key=INTERNAL_KEY,
+            keep_key=KEEP_KEY,
+        ),
         files=files_of(MemoryStorage()),
     )
 

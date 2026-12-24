@@ -171,6 +171,7 @@ architecture and the pitfalls of the rendering.
 | `API_KEYS` | empty | Comma-separated bearer keys of the one tenant `default`, in plain text. Without a key anywhere, every authenticated route answers `500` |
 | `TENANTS_FILE` | empty | A TOML file with several tenants, their key hashes and settings, see [docs/tenants/README.md](docs/tenants/README.md). Not together with `API_KEYS`. A relative path counts from the repository root |
 | `INTERNAL_KEY` | empty | The key of a service that acts for every tenant and names it in `X-Contentgun-Tenant`. At least 32 characters; empty switches it off |
+| `KEEP_KEY` | empty | The key of `contentgun-publish`, for [`POST /v1/files/keep`](docs/keep.md) and no other route. At least 32 characters and a value of its own; empty switches the route off |
 | `DEBUG_ROUTES` | `false` | Mounts the overview, debug route and sample files under `/v1/debug`, plus `/docs` and `/openapi.json`, all unauthenticated. Development only |
 | `STRICT_FONTS` | `true` | A font that fails to load becomes a `500` instead of a wrong-looking card |
 | `RENDER_CONCURRENCY` | `2` | Parallel browser pages |
@@ -180,7 +181,7 @@ architecture and the pitfalls of the rendering.
 | `BUNDLES_DIR` | empty | The folder with one subfolder per tenant, holding the bundles of that tenant. Empty means the built-in bundles only. A relative path counts from the repository root |
 | `DEFAULT_TEMPLATE` | `demo/card` | The template id used when the request omits `template`, for every tenant without a `default_template` of its own |
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | empty | The bucket for results, uploads and the bundles of the tenants, see [docs/storage/README.md](docs/storage/README.md). All of them with `PUBLIC_FILES_URL`, or none |
-| `PUBLIC_FILES_URL` | empty | The address under which callers reach `/o/` and `/u/` of the service |
+| `PUBLIC_FILES_URL` | empty | The address under which callers reach `/o/`, `/p/` and `/u/` of the service |
 | `STORAGE_TTL_HOURS` | `24` | How long results and uploads stay available |
 | `LOG_FORMAT` | `text` | `text` writes plain lines to stderr, `json` one JSON object per line to stdout, as production keeps them, see [docs/events/README.md](docs/events/README.md) |
 
