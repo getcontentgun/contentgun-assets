@@ -107,12 +107,22 @@ class TranscriptionUpload:
 
 
 @dataclass(frozen=True)
+class Addition:
+    """What became of the first comment or the AI label, which follow a post that is out."""
+
+    status: str
+    error: str | None
+
+
+@dataclass(frozen=True)
 class Target:
     channel: str
     status: str
     published_at: datetime | None
     permalink: str | None
     error: str | None
+    comment: Addition | None
+    ai_label: Addition | None
 
 
 @dataclass(frozen=True)
@@ -121,6 +131,11 @@ class Post:
     text: str
     publish_at: datetime
     media: tuple[str, ...]
+    alt_texts: tuple[str, ...]
+    first_comment: str
+    collaborators: tuple[str, ...]
+    place_id: str
+    ai_generated: bool
     targets: tuple[Target, ...]
 
 
@@ -327,6 +342,10 @@ class TranscribeClient(ServiceClient):
         return TranscriptionUpload(**{name: body[name] for name in fields})
 
 
+def _addition(body: Any) -> Addition | None:
+    return None if body is None else Addition(status=str(body["status"]), error=body["error"])
+
+
 def _post(body: Any) -> Post:
     """A post as contentgun-publish describes it. Raises KeyError, TypeError or ValueError for
     anything else, a malformed id included: ids go into paths and log lines."""
@@ -337,6 +356,11 @@ def _post(body: Any) -> Post:
         text=str(body["text"]),
         publish_at=datetime.fromisoformat(body["publish_at"]),
         media=tuple(str(url) for url in body["media"]),
+        alt_texts=tuple(str(text) for text in body["alt_texts"]),
+        first_comment=str(body["first_comment"]),
+        collaborators=tuple(str(name) for name in body["collaborators"]),
+        place_id=str(body["place_id"]),
+        ai_generated=bool(body["ai_generated"]),
         targets=tuple(
             Target(
                 channel=str(target["channel"]),
@@ -348,6 +372,8 @@ def _post(body: Any) -> Post:
                 ),
                 permalink=target["permalink"],
                 error=target["error"],
+                comment=_addition(target["comment"]),
+                ai_label=_addition(target["ai_label"]),
             )
             for target in body["targets"]
         ),

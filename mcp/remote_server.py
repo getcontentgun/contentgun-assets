@@ -49,12 +49,16 @@ from logs import configure_logging
 from mailer import Mailer, mailer_for
 from oauth import REQUIRED_SCOPE, SCOPES, Provider
 from publishing import (
+    MAX_ALT_TEXT,
+    MAX_COLLABORATORS,
+    MAX_COMMENT,
     MAX_HASHTAGS,
     MAX_IMAGES,
     MAX_LISTED,
     MAX_MENTIONS,
     MAX_TEXT,
     PUBLISH,
+    Extras,
     Publishing,
 )
 from remote_config import RemoteConfig, load_remote_config
@@ -195,8 +199,8 @@ PUBLISH_INSTRUCTIONS = """ \
 publish_now and schedule_post bring rendered images to the team's Instagram account and Facebook \
 page, at once or at a planned time; list_channels shows the accounts and the current time, and \
 list_posts, update_post and cancel_post manage the posts. Publish and plan nothing before the user \
-has seen the texts, the images, the accounts and the time and has agreed. Every time is in \
-Europe/Berlin."""
+has seen the texts, the images, the accounts, the time and everything else that will be public, \
+such as a first comment, and has agreed. Every time is in Europe/Berlin."""
 
 LIST_CHANNELS = """\
 Show the Instagram account and the Facebook page that ContentGun publishes to for the signed-in \
@@ -216,7 +220,13 @@ with the same images at the same time, each with a post_id of its own.
 
 Instagram takes images from 4:5 to 1.91:1, so no 9:16, and crops a carousel to the format of its \
 first image. It allows {MAX_TEXT["instagram"]} characters, {MAX_HASHTAGS} hashtags and \
-{MAX_MENTIONS} mentions."""
+{MAX_MENTIONS} mentions.
+
+Always pass alt_texts. You know what is on the images, so write them yourself, in the language of \
+the post, without asking the user. The other fields are only for what the user wants: \
+first_comment stands under the post on every channel; for a different comment on each channel, \
+make two calls with one text each. collaborators exist on Instagram only. Never guess a place_id, \
+the user has to give it to you. Set ai_generated only when the user wants the label."""
 
 NO_SECOND_POST = """\
 If the call ends without a clear answer, repeat exactly the same call within 10 minutes: it \
@@ -225,22 +235,25 @@ creates no second post. Later, look with list_posts first."""
 PUBLISH_NOW = f"""\
 Publish rendered images on the team's Instagram account and Facebook page right now. The post is \
 public at once, and no tool can take it back. Call it only after the user has seen the final \
-texts, the images and the names of the accounts and has then agreed to publish now; a request to \
-write or to render a post is not that agreement. For a later time, use schedule_post. A post that \
-is planned already goes out sooner with update_post: published here, it would appear twice.
+texts, the images, the names of the accounts and, where the post has them, the first comment, the \
+collaborators and the place, and has then agreed to publish now; a request to write or to render a \
+post is not that agreement. For a later time, use schedule_post. A post that is planned already \
+goes out sooner with update_post: published here, it would appear twice.
 
 {POST_CONTENT}
 
 The tool waits up to a minute for the outcome and returns the status of every channel, with the \
-link once the post is out. Give the user the links. Where a channel is still in progress, failed \
-or unknown, notes in the answer says what to do; never publish again on your own.
+link once the post is out. Give the user the links. Where a channel, its first comment (comment) \
+or its AI label (ai_label) is still in progress, failed or unknown, notes in the answer says what \
+to do; never publish again on your own.
 
 {NO_SECOND_POST}"""
 
 SCHEDULE_POST = f"""\
 Plan one post with rendered images for the team's Instagram account and Facebook page. It goes \
-out by itself at publish_at. Call it only after the user has agreed to the texts, the images, the \
-accounts and the time. For several posts, such as a whole day, first show the user the complete \
+out by itself at publish_at. Call it only after the user has seen the texts, the images, the \
+accounts, the time and, where the post has them, the first comment, the collaborators and the \
+place, and has agreed. For several posts, such as a whole day, first show the user the complete \
 plan once, with all of that for every post; after the user's OK, make one call per post without \
 asking again.
 
@@ -253,24 +266,30 @@ Returns the post_id and the time of every post. Tell the user that time; it is i
 LIST_POSTS = f"""\
 List the team's posts in the order of their time, planned and published, from today on unless \
 from_day says otherwise, at most {MAX_LISTED}. Every post comes with its post_id, its time in \
-Europe/Berlin, the status and the link of every channel, the start of its text and the number of \
-its images. With post_id, the answer is that one post with its whole text and the URLs of its \
-images: read a post that way before you change its text. The answer also has the current time.
+Europe/Berlin, the status and the link of every channel, the start of its text and of its first \
+comment, the number of its images and of their alt texts, and its collaborators, place_id and \
+ai_generated; what a post does not have is left out. With post_id, the answer is that one post \
+with its whole text, first comment and alt texts and the URLs of its images: read a post that way \
+before you change it. The answer also has the current time.
 
 scheduled waits for its time, publishing is on its way, published is out, and cancelled was called \
-off. What to do about failed and unknown is in notes."""
+off. Once a channel is published, comment and ai_label tell the same about its first comment and \
+its AI label. What to do about failed and unknown is in notes."""
 
 UPDATE_POST = """\
 Change a planned post: pass its post_id and only what changes. It works while every channel is \
-scheduled and the post is due in more than a minute. Call it only after the user has agreed to \
-the change. A post with different texts for Instagram and Facebook is two posts: to move it, move \
-both.
+scheduled and the post is due in more than a minute. Call it only after the user has seen the \
+change and agreed to it. A post with different texts for Instagram and Facebook is two posts: to \
+move it, move both.
+
+An empty value takes alt_texts, first_comment, collaborators or place_id away, and false the AI \
+label. When images change, pass alt_texts for all of them: a new image has none otherwise.
 
 To publish a planned post right away, set publish_at to three minutes after the current time from \
 list_channels.
 
-To change the text on only one of two channels, set channels to the other channel, then plan the \
-new text for this one with schedule_post."""
+To change the text or the first comment on only one of two channels, set channels to the other \
+channel, then plan this one anew with schedule_post, with everything the post had."""
 
 CANCEL_POST = """\
 Call off a planned post, so that it does not go out. Call it only when the user wants that. It \
@@ -300,6 +319,40 @@ FacebookText = Annotated[
     str | None,
     Field(description="The text on Facebook. Leave it out to post on Instagram only."),
 ]
+AltTexts = Annotated[
+    list[Annotated[str, Field(max_length=MAX_ALT_TEXT)]] | None,
+    Field(
+        max_length=MAX_IMAGES,
+        description="What each image shows, for people who cannot see it: one text per image in "
+        f"the order of images, each at most {MAX_ALT_TEXT} characters, with the words on a card. "
+        "An empty text for an image without one.",
+    ),
+]
+FirstComment = Annotated[
+    str | None,
+    Field(
+        max_length=MAX_COMMENT["facebook"],
+        description="A public comment that the account itself writes under the post right after it "
+        f"is out, at most {MAX_COMMENT['facebook']} characters and with Instagram "
+        f"{MAX_COMMENT['instagram']}.",
+    ),
+]
+Collaborators = Annotated[
+    list[str] | None,
+    Field(
+        max_length=MAX_COLLABORATORS,
+        description="User names on Instagram, at most "
+        f"{MAX_COLLABORATORS}. Instagram invites them to show the post as theirs, too.",
+    ),
+]
+PlaceId = Annotated[
+    str | None,
+    Field(
+        description="The place of the post: the number of a Facebook page that has an address, as "
+        "text."
+    ),
+]
+AiGenerated = Annotated[bool | None, Field(description="true labels the post as made with AI.")]
 PostId = Annotated[str, Field(description="The post_id, as schedule_post or list_posts gives it.")]
 PUBLISH_AT = (
     "When the post goes out, as YYYY-MM-DDTHH:MM in the local time of Europe/Berlin. Leave the "
@@ -546,8 +599,16 @@ def _add_publish_tools(server: MCPServer, publishing: Publishing) -> None:
         images: Images,
         instagram_text: InstagramText = None,
         facebook_text: FacebookText = None,
+        alt_texts: AltTexts = None,
+        first_comment: FirstComment = None,
+        collaborators: Collaborators = None,
+        place_id: PlaceId = None,
+        ai_generated: AiGenerated = None,
     ) -> dict[str, Any]:
-        return await _run(publishing.publish_now(_tenant(), images, instagram_text, facebook_text))
+        extras = Extras(alt_texts, first_comment, collaborators, place_id, ai_generated)
+        return await _run(
+            publishing.publish_now(_tenant(), images, instagram_text, facebook_text, extras)
+        )
 
     @server.tool(description=SCHEDULE_POST, annotations=WRITES, structured_output=True)
     async def schedule_post(
@@ -555,9 +616,17 @@ def _add_publish_tools(server: MCPServer, publishing: Publishing) -> None:
         publish_at: Annotated[str, Field(description=PUBLISH_AT)],
         instagram_text: InstagramText = None,
         facebook_text: FacebookText = None,
+        alt_texts: AltTexts = None,
+        first_comment: FirstComment = None,
+        collaborators: Collaborators = None,
+        place_id: PlaceId = None,
+        ai_generated: AiGenerated = None,
     ) -> dict[str, Any]:
+        extras = Extras(alt_texts, first_comment, collaborators, place_id, ai_generated)
         return await _run(
-            publishing.schedule_post(_tenant(), images, publish_at, instagram_text, facebook_text)
+            publishing.schedule_post(
+                _tenant(), images, publish_at, instagram_text, facebook_text, extras
+            )
         )
 
     @server.tool(description=LIST_POSTS, annotations=READS, structured_output=True)
@@ -602,9 +671,15 @@ def _add_publish_tools(server: MCPServer, publishing: Publishing) -> None:
                 "returns for this post_id, new ones from render_card or render_carousel, or both.",
             ),
         ] = None,
+        alt_texts: AltTexts = None,
+        first_comment: FirstComment = None,
+        collaborators: Collaborators = None,
+        place_id: PlaceId = None,
+        ai_generated: AiGenerated = None,
     ) -> dict[str, Any]:
+        extras = Extras(alt_texts, first_comment, collaborators, place_id, ai_generated)
         return await _run(
-            publishing.update_post(_tenant(), post_id, publish_at, text, channels, images)
+            publishing.update_post(_tenant(), post_id, publish_at, text, channels, images, extras)
         )
 
     @server.tool(description=CANCEL_POST, annotations=CHANGES, structured_output=True)

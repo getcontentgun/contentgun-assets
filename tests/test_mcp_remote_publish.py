@@ -10,7 +10,16 @@ import pytest
 import publishing
 from client import PublishClient
 from errors import AssetsError
-from publishing import LOOK, NOT_CONNECTED, NOTES, PUBLISH, REPEAT, Publishing
+from publishing import (
+    ADDITION_NOTES,
+    LOOK,
+    NOT_CONNECTED,
+    NOTES,
+    PUBLISH,
+    REPEAT,
+    Extras,
+    Publishing,
+)
 from remote_config import ServiceSettings
 from tests.mcp_remote import LEGACY, Clock, call, remote_config, running, sign_in, tool
 
@@ -29,11 +38,25 @@ NOW = datetime(2027, 1, 10, 16, 45, 12, tzinfo=UTC)
 CARD = "https://files.test/o/default/" + "A" * 32 + "/demo-card_4x5_1a2b3c4d.png"
 TALL = CARD.replace("4x5", "9x16")
 SIX = "2027-01-10T18:00"
+EMPTY = {
+    "alt_texts": [],
+    "first_comment": "",
+    "collaborators": [],
+    "place_id": "",
+    "ai_generated": False,
+}
+EXTRAS = {
+    "alt_texts": ["Drei Lampen"],
+    "first_comment": "Alle Ideen im Blog",
+    "collaborators": ["partner"],
+    "place_id": "1234567890",
+    "ai_generated": True,
+}
 
 
 class FakePublish:
     """contentgun-publish with its posts in memory. It records every request, and gives the
-    answers of queue() before its own."""
+    answers of queue() before its own. additions is what becomes of every comment and label."""
 
     def __init__(self, now=NOW):
         self.clock = Clock()
@@ -42,6 +65,7 @@ class FakePublish:
         self.posts = {}
         self.channels = {"instagram": "acme", "facebook": "Acme GmbH"}
         self.outcomes = {"instagram": "published", "facebook": "published"}
+        self.additions = "published"
         self.takes_s = 0
         self._queued = defaultdict(list)
 
@@ -73,16 +97,33 @@ class FakePublish:
         if request.method == "GET":
             self._publish(post)
         elif request.method == "PATCH":
-            changes = json.loads(request.content)
-            targets = [target_of(channel) for channel in changes.pop("channels", [])]
-            post |= changes | ({"targets": targets} if targets else {})
+            return self._change(post, json.loads(request.content))
         else:
             for target in post["targets"]:
                 target["status"] = "cancelled"
         return answered(post)
 
+    def _change(self, post, changes):
+        before = {"channels": [t["channel"] for t in post["targets"]], "media": post["media"]}
+        kept = {name: post[name] for name in EMPTY if name != "alt_texts"}
+        if refusal := refusal_of(before | kept | changes):
+            return refused(400, refusal)
+        known = dict(zip(post["media"], post["alt_texts"], strict=True))
+        if targets := [target_of(channel) for channel in changes.pop("channels", [])]:
+            post["targets"] = targets
+        alt_texts = changes.pop("alt_texts", None)
+        post |= changes
+        post["alt_texts"] = (
+            [known.get(url, "") for url in post["media"]]
+            if alt_texts is None
+            else alt_texts or [""] * len(post["media"])
+        )
+        return answered(post)
+
     def _create(self, body):
         self.clock.advance(self.takes_s)
+        if refusal := refusal_of(body):
+            return refused(400, refusal)
         for post in self.posts.values():
             live = {t["channel"] for t in post["targets"] if t["status"] != "failed"}
             same = (post["text"], post["media"]) == (body["text"], body["media"])
@@ -99,23 +140,49 @@ class FakePublish:
             media=body["media"],
             publish_at=body.get("publish_at", now),
             targets=[target_of(channel, status) for channel in body["channels"]],
+            **{name: body[name] for name in EMPTY if name in body},
         )
         self.posts[post["id"]] = post
         return answered(post, 201)
 
     def _publish(self, post):
         for target in post["targets"]:
+            for name in ("comment", "ai_label"):
+                if target[name] is not None:
+                    target[name] = addition_of(self.additions)
             if target["status"] == "publishing":
                 target["status"] = self.outcomes[target["channel"]]
                 if target["status"] == "published":
                     target["published_at"] = "2027-01-10T16:45:20Z"
                     target["permalink"] = f"https://{target['channel']}.test/p/1"
+                    if post["first_comment"]:
+                        target["comment"] = addition_of("publishing")
+                    if post["ai_generated"] and target["channel"] == "facebook":
+                        target["ai_label"] = addition_of("publishing")
                 elif target["status"] == "failed":
                     target["error"] = "Meta says no."
 
 
 def post_id(number):
     return f"po_{number:024d}"
+
+
+def refusal_of(body):
+    """Why the service refuses the fields of a post."""
+    for name, value in body.items():
+        if name not in {"text", "channels", "media", "publish_at", *EMPTY}:
+            return f"{name}: Extra inputs are not permitted."
+        if value is None:
+            return f"{name}: Input should not be null."
+    if body.get("alt_texts") and len(body["alt_texts"]) != len(body["media"]):
+        return "alt_texts: Give one per image."
+    if body.get("collaborators") and "instagram" not in body["channels"]:
+        return "collaborators: Only Instagram has them, and the post does not go there."
+    return None
+
+
+def addition_of(status):
+    return {"status": status, "error": "Meta says no." if status == "failed" else None}
 
 
 def target_of(channel, status="scheduled"):
@@ -126,19 +193,23 @@ def target_of(channel, status="scheduled"):
         "published_id": None,
         "permalink": None,
         "error": None,
+        "comment": None,
+        "ai_label": None,
     }
 
 
 def post_of(number, **changes):
-    return {
+    post = {
         "id": post_id(number),
         "text": "Hallo",
         "publish_at": "2027-01-10T17:00:00Z",
         "media": [CARD],
+        **EMPTY,
         "targets": [target_of("instagram"), target_of("facebook")],
         "created_at": "2027-01-10T16:45:12Z",
         "updated_at": "2027-01-10T16:45:12Z",
     } | changes
+    return post | {"alt_texts": post["alt_texts"] or [""] * len(post["media"])}
 
 
 def answered(post, status=200):
@@ -252,6 +323,37 @@ async def test_the_descriptions_carry_the_rules_the_service_does_not_check():
     schema = entries["schedule_post"]["inputSchema"]
     assert schema["required"] == ["images", "publish_at"]
     assert "Europe/Berlin" in schema["properties"]["publish_at"]["description"]
+
+
+async def test_the_user_sees_everything_that_becomes_public_before_agreeing():
+    listed, instructions = await listed_and_instructions(remote_config(publish=SETTINGS))
+    entries = {entry["name"]: entry["description"] for entry in listed}
+    for name in ("publish_now", "schedule_post"):
+        seen, _, agreed = entries[name].partition("agreed")
+        assert agreed
+        _, _, seen = seen.partition("only after the user has seen")
+        for part in ("texts", "images", "accounts", "first comment", "collaborators", "place"):
+            assert part in seen, (name, part)
+    assert "only after the user has seen the change and agreed" in entries["update_post"]
+    assert "everything else that will be public" in instructions
+
+
+async def test_the_extras_have_the_same_schema_and_limits_in_every_tool():
+    listed, _ = await listed_and_instructions(remote_config(publish=SETTINGS))
+    entries = {entry["name"]: entry for entry in listed}
+    schemas = [
+        {field: entries[name]["inputSchema"]["properties"][field] for field in EMPTY}
+        for name in ("publish_now", "schedule_post", "update_post")
+    ]
+    assert schemas[0] == schemas[1] == schemas[2]
+    alt_texts, comment, collaborators = (
+        schemas[0][field]["anyOf"][0] for field in ("alt_texts", "first_comment", "collaborators")
+    )
+    assert (alt_texts["maxItems"], alt_texts["items"]["maxLength"]) == (20, 1000)
+    assert (comment["maxLength"], collaborators["maxItems"]) == (8000, 3)
+    for name in ("publish_now", "schedule_post"):
+        for rule in ("Always pass alt_texts", "Never guess a place_id", "wants the label"):
+            assert rule in entries[name]["description"], (name, rule)
 
 
 async def test_a_call_reaches_the_service_with_its_key_and_the_tenant_of_the_token():
@@ -595,6 +697,154 @@ async def test_a_call_ends_before_claude_gives_up_on_it(service, tools):
     assert answer["notes"] == [NOTES["publishing"]]
 
 
+async def test_the_extras_go_out_in_the_form_the_service_stores(service, tools):
+    extras = Extras([" Drei Lampen\n"], " Alle Ideen im Blog ", ["@partner"], " 1234567890", True)
+    planned = await tools.schedule_post("acme", [CARD], SIX, "Hallo", "Hallo", extras)
+    [body] = service.bodies()
+    assert {name: body[name] for name in EMPTY} == EXTRAS
+    assert planned["posts"][0] | {"channels": None} == {
+        "post_id": post_id(1),
+        "publish_at": "Sunday 2027-01-10 18:00",
+        "channels": None,
+        "text_start": "Hallo",
+        "image_count": 1,
+        "alt_text_count": 1,
+        "first_comment_start": "Alle Ideen im Blog",
+        "collaborators": ["partner"],
+        "place_id": "1234567890",
+        "ai_generated": True,
+    }
+
+
+async def test_every_tool_that_writes_a_post_passes_the_extras_on():
+    service = FakePublish(now=datetime.now(UTC))
+    soon = (datetime.now(UTC) + timedelta(hours=1)).isoformat(timespec="seconds")
+    content = {"images": [CARD], **EXTRAS}
+    async with connected(service) as use:
+        await use("publish_now", instagram_text="Sofort", **content)
+        await use("schedule_post", instagram_text="Geplant", publish_at=soon, **content)
+        await use("update_post", post_id=post_id(2), **EXTRAS)
+    assert [{name: body[name] for name in EMPTY} for body in service.bodies()] == [EXTRAS] * 2
+    assert service.bodies("PATCH") == [EXTRAS]
+
+
+@pytest.mark.parametrize("nothing", [dict.fromkeys(EMPTY), EMPTY])
+async def test_extras_a_post_does_not_have_are_not_sent(nothing):
+    service = FakePublish(now=datetime.now(UTC))
+    async with connected(service) as use:
+        for text in ("instagram_text", "facebook_text"):
+            result = await use("publish_now", images=[CARD], **{text: "Hallo"}, **nothing)
+            assert result["isError"] is False
+    assert [body.keys() for body in service.bodies()] == [{"text", "channels", "media"}] * 2
+
+
+async def test_of_two_posts_only_the_one_for_instagram_gets_the_collaborators(service, tools):
+    await tools.schedule_post("acme", [CARD], SIX, "Kurz", "Lang", Extras(**EXTRAS))
+    instagram, facebook = service.bodies()
+    assert instagram["collaborators"] == ["partner"]
+    assert "collaborators" not in facebook
+    for name in EMPTY.keys() - {"collaborators"}:
+        assert instagram[name] == facebook[name] == EXTRAS[name]
+
+
+@pytest.mark.parametrize(
+    ("texts", "extras", "message"),
+    [
+        (("Kurz", "Lang"), {"alt_texts": ["a", "b"]}, "one text per image, so 1, and has 2."),
+        (("Kurz", "Lang"), {"first_comment": "x" * 2201}, "Instagram takes at most 2200"),
+        ((None, "Lang"), {"first_comment": "x" * 8001}, "Facebook takes at most 8000"),
+        ((None, "Lang"), {"collaborators": ["partner"]}, "Only Instagram has collaborators"),
+    ],
+)
+async def test_extras_that_cannot_work_are_refused_before_the_first_post(
+    service, tools, texts, extras, message
+):
+    for refusal in (
+        tools.publish_now("acme", [CARD], *texts, Extras(**extras)),
+        tools.schedule_post("acme", [CARD], SIX, *texts, Extras(**extras)),
+    ):
+        refused_with = await error_of(refusal)
+        assert message in refused_with
+        assert refused_with.endswith("No post was created.")
+    assert service.requests == []
+
+
+async def test_a_long_comment_is_fine_on_facebook_alone(service, tools):
+    await tools.publish_now("acme", [CARD], None, "Hallo", Extras(first_comment="x" * 8000))
+    assert len(service.bodies()[0]["first_comment"]) == 8000
+
+
+async def test_publish_now_waits_for_the_comment_and_the_label_as_well(service, tools):
+    answer = await tools.publish_now("acme", [CARD], "Hallo", "Hallo", Extras(**EXTRAS))
+    instagram, facebook = answer["posts"][0]["channels"]
+    assert (instagram["status"], facebook["status"]) == ("published", "published")
+    assert instagram["comment"] == facebook["comment"] == {"status": "published"}
+    assert facebook["ai_label"] == {"status": "published"}
+    assert "ai_label" not in instagram
+    assert "notes" not in answer
+
+
+@pytest.mark.parametrize("status", ["publishing", "failed", "unknown"])
+async def test_a_comment_that_did_not_work_out_never_asks_for_a_new_post(
+    monkeypatch, service, tools, status
+):
+    monkeypatch.setattr(publishing, "WAIT_S", 0.05)
+    service.additions = status
+    answer = await tools.publish_now(
+        "acme", [CARD], "Hallo", None, Extras(first_comment="Alle Ideen im Blog")
+    )
+    assert answer["notes"] == [ADDITION_NOTES[status]]
+    assert "the post is out" in answer["notes"][0]
+    [channel] = answer["posts"][0]["channels"]
+    assert channel["status"] == "published"
+    error = {"error": "Meta says no."} if status == "failed" else {}
+    assert channel["comment"] == {"status": status} | error
+    assert (await tools.list_posts("acme"))["notes"] == [ADDITION_NOTES[status]]
+
+
+@pytest.mark.parametrize("status", ["failed", "unknown"])
+def test_the_notes_on_an_addition_rule_a_second_post_out(status):
+    assert "Never create the post again for it." in ADDITION_NOTES[status]
+    assert "by hand" in ADDITION_NOTES[status]
+
+
+async def test_the_same_extras_in_another_spelling_are_the_same_post(service, tools):
+    first = Extras(["Drei Lampen", ""], "Alle Ideen im Blog", ["partner"], "1234567890", True)
+    again = Extras([" Drei Lampen", " "], "Alle Ideen im Blog\n", ["@partner"], "1234567890 ", True)
+    for extras in (first, again):
+        answer = await tools.schedule_post("acme", [CARD, CARD], SIX, "Hallo", None, extras)
+        assert answer["posts"][0]["post_id"] == post_id(1)
+    for nothing in (Extras(), Extras(**EMPTY), Extras(alt_texts=["", ""])):
+        answer = await tools.schedule_post("acme", [CARD, CARD], SIX, "Ohne", None, nothing)
+        assert answer["posts"][0]["post_id"] == post_id(2)
+
+
+@pytest.mark.parametrize("name", EMPTY)
+@pytest.mark.parametrize("moment", [SIX, None])
+async def test_a_post_with_other_extras_is_not_taken_for_the_new_one(service, tools, name, moment):
+    async def create(extras):
+        if moment is None:
+            return await tools.publish_now("acme", [CARD], "Hallo", None, extras)
+        return await tools.schedule_post("acme", [CARD], moment, "Hallo", None, extras)
+
+    await create(Extras(**EXTRAS))
+    other = {"alt_texts": ["Vier"], "first_comment": "Neu", "collaborators": ["b"], "place_id": "2"}
+    for value in (other.get(name), EMPTY[name]):
+        message = await error_of(create(Extras(**EXTRAS | {name: value})))
+        assert f"It has other values than this call for {name}: " in message
+        assert ("pass them to update_post." in message) == (moment == SIX)
+        assert ("it is out or on its way" in message) == (moment is None)
+        assert "10 minutes" not in message
+    assert len(service.posts) == 1
+
+
+async def test_collaborators_do_not_matter_for_a_call_on_facebook_alone(service, tools):
+    collaborators = Extras(collaborators=["partner"])
+    await tools.schedule_post("acme", [CARD], SIX, "Hallo", "Hallo", collaborators)
+    answer = await tools.schedule_post("acme", [CARD], SIX, None, "Hallo")
+    assert answer["posts"][0]["post_id"] == post_id(1)
+
+
 async def test_list_posts_starts_today_in_berlin(service, tools):
     service.clock.now = datetime(2027, 7, 9, 22, 30, tzinfo=UTC).timestamp()
     await tools.list_posts("acme")
@@ -621,13 +871,33 @@ async def test_a_long_list_is_cut_and_says_so(service, tools):
     assert "files.test" not in json.dumps(answer)
 
 
+async def test_a_due_post_that_waits_for_the_service_is_on_its_way(service, tools):
+    service.posts[post_id(1)] = post_of(1, publish_at="2027-01-10T16:45:00Z")
+    answer = await tools.list_posts("acme")
+    assert answer["posts"][0]["channels"][0]["status"] == "scheduled"
+    assert answer["notes"] == [NOTES["publishing"]]
+
+
 async def test_one_post_comes_with_its_whole_text_and_its_images(service, tools):
     text = "Zeile\n\n" + "x" * 500
     service.posts[post_id(1)] = post_of(1, text=text)
     answer = await tools.list_posts("acme", post_id=f" {post_id(1)} ")
     [post] = answer["posts"]
     assert (post["text"], post["images"]) == (text, [CARD])
+    assert not post.keys() & EMPTY.keys()
     assert "notes" not in answer
+
+
+async def test_a_list_shortens_the_extras_and_one_post_shows_them_in_full(service, tools):
+    long = "Zeile\n\n" + "x" * 500
+    extras = EXTRAS | {"first_comment": long, "alt_texts": [long, ""]}
+    service.posts[post_id(1)] = post_of(1, media=[CARD, CARD], **extras)
+    [listed] = (await tools.list_posts("acme"))["posts"]
+    assert listed["first_comment_start"] == "Zeile " + "x" * 94 + "…"
+    assert (listed["image_count"], listed["alt_text_count"]) == (2, 1)
+    assert not {"alt_texts", "first_comment"} & listed.keys()
+    [whole] = (await tools.list_posts("acme", post_id=post_id(1)))["posts"]
+    assert {name: whole[name] for name in EMPTY} == extras
 
 
 async def test_update_post_sends_only_what_changes(service, tools):
@@ -644,7 +914,29 @@ async def test_update_post_sends_only_what_changes(service, tools):
     ]
     assert {request.extensions["timeout"]["read"] for request in service.sent("PATCH")} == {120.0}
     message = await error_of(tools.update_post("acme", post_id(1)))
-    assert message == "Pass what to change: publish_at, text, channels or images."
+    assert message.startswith("Pass what to change: publish_at, text, channels, images, alt_texts")
+
+
+async def test_in_a_change_an_empty_value_takes_a_field_away(service, tools):
+    service.posts[post_id(1)] = post_of(1, **EXTRAS)
+    kept = await tools.update_post("acme", post_id(1), text="Neu")
+    assert kept["posts"][0]["collaborators"] == ["partner"]
+    removed = await tools.update_post("acme", post_id(1), extras=Extras(**EMPTY))
+    assert service.bodies("PATCH") == [{"text": "Neu"}, EMPTY]
+    assert not removed["posts"][0].keys() & (EMPTY.keys() | {"alt_text_count"})
+    await tools.update_post("acme", post_id(1), extras=Extras(first_comment=" Neu "))
+    assert service.bodies("PATCH")[-1] == {"first_comment": "Neu"}
+
+
+async def test_a_post_that_leaves_instagram_loses_its_collaborators(service, tools):
+    service.posts[post_id(1)] = post_of(1, collaborators=["partner"])
+    service.posts[post_id(2)] = post_of(2)
+    for number in (1, 2):
+        await tools.update_post("acme", post_id(number), channels=["facebook"])
+    assert service.bodies("PATCH") == [
+        {"channels": ["facebook"], "collaborators": []},
+        {"channels": ["facebook"]},
+    ]
 
 
 @pytest.mark.parametrize(
@@ -657,6 +949,19 @@ async def test_update_post_sends_only_what_changes(service, tools):
             "31",
         ),
         ({}, {"images": [TALL]}, "no 9:16"),
+        ({}, {"extras": Extras(alt_texts=["a", "b"])}, "so 1, and has 2."),
+        ({}, {"images": [CARD, CARD], "extras": Extras(alt_texts=["a"])}, "so 2, and has 1."),
+        ({}, {"extras": Extras(first_comment="x" * 2201)}, "Instagram takes at most 2200"),
+        (
+            {"first_comment": "x" * 2201, "targets": [target_of("facebook")]},
+            {"channels": ["instagram", "facebook"]},
+            "Instagram takes at most 2200",
+        ),
+        (
+            {},
+            {"channels": ["facebook"], "extras": Extras(collaborators=["partner"])},
+            "Only Instagram has collaborators",
+        ),
     ],
 )
 async def test_a_change_is_checked_against_the_rest_of_the_post(
@@ -707,20 +1012,30 @@ async def test_the_log_names_the_posts_but_no_text_and_no_url(caplog):
     service = FakePublish(now=datetime.now(UTC))
     soon = (datetime.now(UTC) + timedelta(hours=1)).isoformat(timespec="seconds")
     secret = "Vertraulich"
+    extras = {
+        "alt_texts": [f"{secret} A"],
+        "first_comment": f"{secret} B",
+        "collaborators": [secret],
+        "place_id": "4711047110",
+    }
     async with connected(service) as use:
         results = [
-            await use("schedule_post", images=[CARD], publish_at=soon, instagram_text=secret),
-            await use("publish_now", images=[CARD], facebook_text=f"{secret} zwei"),
-            await use("update_post", post_id=post_id(1), text=f"{secret} drei"),
+            await use(
+                "schedule_post", images=[CARD], publish_at=soon, instagram_text=secret, **extras
+            ),
+            await use("publish_now", images=[CARD], instagram_text=f"{secret} zwei", **extras),
+            await use("update_post", post_id=post_id(1), text=f"{secret} drei", **extras),
             await use("cancel_post", post_id=post_id(1)),
             await use("list_posts"),
             await use("publish_now", images=secret),
+            await use("publish_now", images=[CARD], facebook_text=secret, **extras),
+            await use("schedule_post", images=[CARD], publish_at=soon, first_comment=[secret]),
         ]
-    assert [result["isError"] for result in results] == [False] * 5 + [True]
+    assert [result["isError"] for result in results] == [False] * 5 + [True] * 3
     messages = [record.getMessage() for record in caplog.records]
     for message in messages:
         assert not message.startswith("Published tenant=")
-        for part in (secret, "files.test", "/o/", "instagram.test"):
+        for part in (secret, "4711047110", "files.test", "/o/", "instagram.test"):
             assert part not in message, message
     for start in ("Created a post", "Changed a post", "Cancelled a post"):
         assert any(m.startswith(f"{start} tenant=default post=po_") for m in messages), start

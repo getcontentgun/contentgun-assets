@@ -42,7 +42,7 @@ The page and the mail are in German for a browser that prefers German, otherwise
 | `publish_now` | Publishes rendered images at once, waits up to a minute and answers with the status and the link of every channel |
 | `schedule_post` | Plans a post for a time, which is required |
 | `list_posts` | The planned and published posts, from today on, or one post in full |
-| `update_post` | Changes the time, the text, the channels or the images of a planned post |
+| `update_post` | Changes a planned post: its time, text, channels, images, alt texts, first comment and the rest |
 | `cancel_post` | Calls a planned post off |
 
 The tenant always comes from the token: no tool takes one. Every request to the service carries
@@ -138,10 +138,10 @@ is empty, and the tenant in `X-Contentgun-Tenant`:
 | Tool | Request | Parameters |
 |---|---|---|
 | `list_channels` | `GET /v1/channels` | none |
-| `publish_now` | `POST /v1/posts` without `publish_at`, then `GET /v1/posts/<id>` | `images`, `instagram_text`, `facebook_text` |
+| `publish_now` | `POST /v1/posts` without `publish_at`, then `GET /v1/posts/<id>` | `images`, `instagram_text`, `facebook_text`, `alt_texts`, `first_comment`, `collaborators`, `place_id`, `ai_generated` |
 | `schedule_post` | `POST /v1/posts` | the same, and `publish_at`, which is required |
 | `list_posts` | `GET /v1/posts`, with `post_id` `GET /v1/posts/<id>` | `from_day`, `to_day`, `status`, `post_id` |
-| `update_post` | `PATCH /v1/posts/<id>` | `post_id`, `publish_at`, `text`, `channels`, `images` |
+| `update_post` | `PATCH /v1/posts/<id>` | `post_id`, `publish_at`, `text`, `channels`, `images` and the five from `alt_texts` to `ai_generated` |
 | `cancel_post` | `DELETE /v1/posts/<id>` | `post_id` |
 
 **Texts.** The service knows one text per post. `instagram_text` and `facebook_text` with the same
@@ -152,6 +152,20 @@ two is created. When the second fails all the same, the error names the first on
 **Images.** Only the URLs of PNGs that `render_card` and `render_carousel` returned for the same
 tenant, within 24 hours after rendering, 1 to 20 of them. A created post keeps copies of its own.
 
+**What a post can have besides.** All five are optional, and only those that are set reach the
+service:
+
+| Parameter | Meaning |
+|---|---|
+| `alt_texts` | One text per image, up to 1000 characters, empty for an image without one. Claude knows the cards and always writes them itself |
+| `first_comment` | A comment of the account under the post on every channel, up to 8000 characters and with Instagram 2200. Different comments per channel take two calls with one text each |
+| `collaborators` | Up to 3 user names, on Instagram only. Of two posts with different texts, only the one for Instagram gets them |
+| `place_id` | The number of a Facebook page with an address. The user has to name it |
+| `ai_generated` | Labels the post as made with AI, when the user wants that |
+
+`update_post` takes a field away with an empty value: `[]`, `""` or `false`. A post that is moved to
+Facebook alone loses its collaborators, because the service refuses them there.
+
 **Times.** Every time that goes in or out is one of Europe/Berlin, and the answers name the weekday.
 A time without an offset is the local time there, so nobody has to know whether it is summer or
 winter time; with an offset it is taken as it is. `now` in the answers is the current time, which
@@ -160,30 +174,40 @@ Claude needs for "in 15 minutes".
 **Nothing public by accident.** The service publishes at once when a post has no `publish_at`, or
 one of now or up to a minute ago. So `schedule_post` requires the time, and both it and
 `update_post` refuse one that is less than two minutes ahead. `publish_now` cannot be undone: its
-description asks for the user's agreement to the final texts, images and accounts, and it carries
-the hint `destructiveHint`, as `update_post` and `cancel_post` do.
+description asks for the user's agreement to the final texts, images and accounts, and to the first
+comment, the collaborators and the place, which are public as well. It carries the hint
+`destructiveHint`, as `update_post` and `cancel_post` do.
 
 **No post twice.** When no clear answer comes back, the post may exist all the same. The error then
 tells Claude to repeat exactly the same call within 10 minutes: the service answers `409` with the
 id of the post it has, and the tool returns that post. The service compares the text, the images and
-the channels, but not the time. For a post that exists for another time, or lacks one of the
-channels, the tool says so and creates nothing.
+the channels, but neither the time nor the five fields above. For a post that exists for another
+time, lacks one of the channels or has another comment, for example, the tool says so and creates
+nothing. It points to `update_post` as long as the post is planned.
 
 **What Instagram refuses.** The service leaves the format of the images, the 30 hashtags and the 20
 mentions to Instagram, which refuses a post only when it is due. The tools count both, and the 2200
-characters, and recognize a 9:16 by its file name, before anything is created or changed.
+characters, and recognize a 9:16 by its file name, before anything is created or changed. They also
+check the number of alt texts, the length of the comment and collaborators without Instagram, which
+the service itself refuses: of two posts, the first would exist by then.
 
 **Outcomes.** Every channel has a status of its own. `notes` in an answer says what to do when one
 is still in progress, `failed` or `unknown`: look again, create the post again for that channel only,
 or let the user look at the account first.
+
+The first comment, and the AI label on Facebook, follow once the post is out, so each has a status
+of its own as well, in `comment` and `ai_label` of the channel. `publish_now` waits for them, too.
+When one of them fails, the post is out all the same: `notes` asks to add the missing part by hand
+and never to create the post again.
 
 **Time limits.** Creating or changing a post may take 120 seconds, because the service has every
 image kept first. `publish_now` then looks every three seconds for up to 60 seconds. Creating and
 waiting end together after 200 seconds, because claude.ai gives up on a tool after 240. A post
 without an outcome by then is no error: the answer names its id.
 
-`list_posts` shows at most 50 posts with the start of their text, and says how many it left out.
-With `post_id` it shows one post with its whole text and the URLs of its images.
+`list_posts` shows at most 50 posts with the start of their text and of their comment, and says how
+many it left out. With `post_id` it shows one post with both in full, its alt texts and the URLs of
+its images. Fields that a post does not have are missing in every answer.
 
 claude.ai asks the user before every call until a tool is set to "Always allow" in the settings of
 the connector. To plan a whole day in one go, set `schedule_post` to that; `publish_now` is better
@@ -371,8 +395,8 @@ refused renewals with their reason, each with the tenant and the address masked 
 letter and domain (`t…@acme.example`). At start and after every change of the tenants file it
 logs how many addresses and domains it read, and each domain with its tenant. A post that is
 created, changed or cancelled gets a line with its tenant and its id. It never logs a token, a
-code, a client secret, `MCP_SECRET`, the text of a post, the URL of an image or a full address, and
-an address that belongs to no tenant not at all.
+code, a client secret, `MCP_SECRET`, the text, first comment or alt texts of a post, the URL of an
+image or a full address, and an address that belongs to no tenant not at all.
 
 ## Limits
 
