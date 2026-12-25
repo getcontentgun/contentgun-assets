@@ -215,10 +215,11 @@ CREATE_VIDEO_UPLOAD = """\
 Get a link where the user uploads one video for a post; the chat itself takes no videos. Show the \
 user upload_page as a link, to be opened on the computer or the phone that has the video. The page \
 takes one MP4 or MOV within an hour: 3 seconds to 15 minutes, at most 300 MB and 1920 pixels wide. \
-A video that does not fit is refused there at once, with the reason. For Facebook it also has to \
-be in 9:16, at least 540 pixels wide and at most 90 seconds long: say so together with the link \
-when the post goes there. Wait until the user says that the video is uploaded, then pass video_url \
-as video to publish_now or schedule_post, within 24 hours after the upload.
+A video that does not fit is refused there at once, with the reason. Upright in 9:16 is best. For \
+Facebook the video also has to be from 9:16 to 16:9, at least 540 pixels on the shorter side and \
+at most 90 seconds long: say so together with the link when the post goes there. Wait until the \
+user says that the video is uploaded, then pass video_url as video to publish_now or \
+schedule_post, within 24 hours after the upload.
 
 Only when the video is a file in your code execution environment, run command there instead, with \
 the path of the file in place of FILE. If it cannot reach the host, give the user the link."""
@@ -234,8 +235,8 @@ video takes the video_url from create_video_upload, once the user has uploaded t
 24 hours. It becomes a reel. cover is the picture that stands for the video before it plays: the \
 URL of a PNG from render_card, best in 9:16. Offer one when a template of the team has that \
 format; without a cover, Meta takes a frame of the video. Facebook takes less than Instagram: \
-only reels in 9:16, at least 540 pixels wide and at most 90 seconds long. When Facebook refuses \
-the video, tell the user why and offer to post it on Instagram alone.
+only videos from 9:16 to 16:9, at least 540 pixels on the shorter side and at most 90 seconds \
+long. When Facebook refuses the video, tell the user why and offer to post it on Instagram alone.
 
 A post keeps its images, its video and its cover once it is created, however far ahead it is \
 planned.
@@ -336,9 +337,8 @@ and neither the followers nor the numbers of the whole account.
 totals adds up the posts of each channel, all but reach: that counts people, and the same people \
 see several posts. Compare numbers of the same channel only, Instagram and Facebook count \
 differently: on Facebook, likes are all reactions. The numbers come from Meta, up to 48 hours \
-late, and on Facebook only for a page with at least 100 likes. A missing number is unknown, and \
-error says why a post or a channel has none. Tell the user what stands out instead of reading out \
-every number."""
+late. A missing number is unknown, and error says why a post or a channel has none. Tell the user \
+what stands out instead of reading out every number."""
 
 READS = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 WRITES = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)

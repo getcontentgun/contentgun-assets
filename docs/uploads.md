@@ -43,8 +43,9 @@ The limits are those of a reel on Instagram:
 | Picture | H.264 or H.265 (HEVC) |
 | Sound | AAC, or none |
 
-Facebook takes less, only 9:16 and at most 90 seconds for example. `contentgun-publish` checks that
-when a post is created, because a video may be meant for Instagram alone.
+Facebook takes less, only from 9:16 to 16:9 and at most 90 seconds for example.
+`contentgun-publish` checks that when a post is created, because a video may be meant for Instagram
+alone.
 
 Picture and sound stay as they are, and a MOV is stored under a name with `.mp4` as well. The
 service changes one thing: Instagram wants the header of the file in front of its data, and phones

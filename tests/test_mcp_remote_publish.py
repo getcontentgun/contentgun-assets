@@ -49,6 +49,9 @@ TOO_LONG = (
     "media: Facebook takes a video of at most 90 seconds, and this one has 120. It can go to "
     "Instagram alone."
 )
+ON_FACEBOOK = (
+    "from 9:16 to 16:9, at least 540 pixels on the shorter side and at most 90 seconds long"
+)
 SIX = "2027-01-10T18:00"
 EMPTY = {
     "alt_texts": [],
@@ -413,7 +416,7 @@ async def test_the_descriptions_carry_the_rules_the_service_does_not_check():
             "within 10 minutes",
             "agreed",
             "video takes the video_url from create_video_upload",
-            "in 9:16, at least 540 pixels wide and at most 90 seconds long",
+            ON_FACEBOOK,
             "offer to post it on Instagram alone",
         ):
             text = " ".join(entries[name]["description"].split())
@@ -433,7 +436,8 @@ async def test_the_limits_of_a_video_are_those_the_upload_checks():
         f"{MAX_BYTES // 1_000_000} MB and {MAX_WIDTH} pixels wide."
     ) in text
     assert VIDEO_URL_SECONDS == 3600
-    assert "in 9:16, at least 540 pixels wide and at most 90 seconds long" in text
+    assert "Upright in 9:16 is best." in text
+    assert ON_FACEBOOK in text
 
 
 async def test_the_user_sees_everything_that_becomes_public_before_agreeing():

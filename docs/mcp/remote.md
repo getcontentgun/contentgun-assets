@@ -165,13 +165,13 @@ Claude passes it as `video` once the user says that the video is uploaded, withi
 that Claude made itself in its code execution environment goes there with the returned `command`
 instead.
 
-Facebook takes only videos in 9:16, at least 540 pixels wide and at most 90 seconds long, and
-`contentgun-publish` refuses any other when the post is created. The descriptions tell Claude to
-say so together with the link, and to offer a post on Instagram alone when Facebook refuses. With
-two texts, the post for Facebook is therefore created first when it shows a video: refused, it
-leaves nothing behind. The video of a planned post cannot be changed, only its cover. Meta gets the
-video when the post is due and works on it first, so a planned reel is out some minutes after its
-time.
+Upright in 9:16 is best for both channels. Facebook takes only videos from 9:16 to 16:9, at least
+540 pixels on the shorter side and at most 90 seconds long, and `contentgun-publish` refuses any
+other when the post is created. The descriptions tell Claude to say so together with the link, and
+to offer a post on Instagram alone when Facebook refuses. With two texts, the post for Facebook is
+therefore created first when it shows a video: refused, it leaves nothing behind. The video of a
+planned post cannot be changed, only its cover. Meta gets the video when the post is due and works
+on it first, so a planned reel is out some minutes after its time.
 
 **What a post can have besides.** All six are optional, and only those that are set reach the
 service:
@@ -239,8 +239,8 @@ reach: it counts people, and someone who saw two posts would count twice. A few 
 
 - Only posts made through ContentGun are in it, neither the followers nor the numbers of the whole
   account.
-- The numbers are up to 48 hours late, and Facebook gives them only for a page with at least 100
-  likes. A number Meta does not name is missing in the answer, which is not the same as 0.
+- The numbers are up to 48 hours late. A number Meta does not name is missing in the answer, which
+  is not the same as 0.
 - On Facebook, `likes` are all reactions, and there are no `saves`.
 - Four posts are asked at a time, all within 200 seconds. A post or a channel that fails says why in
   `error` and leaves the others.
