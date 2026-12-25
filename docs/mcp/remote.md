@@ -38,12 +38,14 @@ The page and the mail are in German for a browser that prefers German, otherwise
 | `create_upload` | A URL that takes one file, and the `curl -T` command that sends it |
 | `whoami` | The signed-in address, its tenant, and until when the sign-in lasts |
 | `transcribe_audio` | Only with `TRANSCRIBE_BASE_URL`: a URL of `contentgun-transcribe` for one recording, the command that uploads it and the command that fetches the transcript, see [Transcription](#transcription) |
-| `list_channels` | Only with `PUBLISH_BASE_URL`, like the five below, see [Publishing](#publishing): the connected Instagram account and Facebook page, and the current time in Berlin |
-| `publish_now` | Publishes rendered images at once, waits up to a minute and answers with the status and the link of every channel |
+| `list_channels` | Only with `PUBLISH_BASE_URL`, like the seven below, see [Publishing](#publishing): the connected Instagram account and Facebook page, and the current time in Berlin |
+| `create_video_upload` | A link where the user uploads a video for a post, and the URL the video will have |
+| `publish_now` | Publishes rendered images or an uploaded video at once, waits for the outcome and answers with the status and the link of every channel |
 | `schedule_post` | Plans a post for a time, which is required |
 | `list_posts` | The planned and published posts, from today on, or one post in full |
-| `update_post` | Changes a planned post: its time, text, channels, images, alt texts, first comment and the rest |
+| `update_post` | Changes a planned post: its time, text, channels, images, cover, alt texts, first comment and the rest |
 | `cancel_post` | Calls a planned post off |
+| `get_insights` | How posts did: views, reach, likes, comments, shares and saves per channel, for one post or a period |
 
 The tenant always comes from the token: no tool takes one. Every request to the service carries
 `INTERNAL_KEY` and that tenant in `X-Contentgun-Tenant`, so a person sees and renders exactly
@@ -131,18 +133,21 @@ also how to take it away again.
 
 ### Publishing
 
-With `PUBLISH_BASE_URL` set, the server registers six tools after all others and names them in its
+With `PUBLISH_BASE_URL` set, the server registers eight tools after all others and names them in its
 instructions. They ask `contentgun-publish` with `PUBLISH_INTERNAL_KEY`, or `INTERNAL_KEY` when that
-is empty, and the tenant in `X-Contentgun-Tenant`:
+is empty, and the tenant in `X-Contentgun-Tenant`; `create_video_upload` alone asks the asset
+service, which takes the video:
 
 | Tool | Request | Parameters |
 |---|---|---|
 | `list_channels` | `GET /v1/channels` | none |
-| `publish_now` | `POST /v1/posts` without `publish_at`, then `GET /v1/posts/<id>` | `images`, `instagram_text`, `facebook_text`, `alt_texts`, `first_comment`, `collaborators`, `place_id`, `ai_generated` |
+| `create_video_upload` | `POST /v1/uploads` of the asset service | none |
+| `publish_now` | `POST /v1/posts` without `publish_at`, then `GET /v1/posts/<id>` | `images` or `video`, `instagram_text`, `facebook_text`, `cover`, `alt_texts`, `first_comment`, `collaborators`, `place_id`, `ai_generated` |
 | `schedule_post` | `POST /v1/posts` | the same, and `publish_at`, which is required |
 | `list_posts` | `GET /v1/posts`, with `post_id` `GET /v1/posts/<id>` | `from_day`, `to_day`, `status`, `post_id` |
-| `update_post` | `PATCH /v1/posts/<id>` | `post_id`, `publish_at`, `text`, `channels`, `images` and the five from `alt_texts` to `ai_generated` |
+| `update_post` | `PATCH /v1/posts/<id>` | `post_id`, `publish_at`, `text`, `channels`, `images` and the six from `cover` to `ai_generated` |
 | `cancel_post` | `DELETE /v1/posts/<id>` | `post_id` |
+| `get_insights` | `GET /v1/posts`, then `GET /v1/posts/<id>/insights` for each | `from_day`, `to_day`, `post_id` |
 
 **Texts.** The service knows one text per post. `instagram_text` and `facebook_text` with the same
 text make one post for both channels, different texts make two posts at the same time, each with an
@@ -152,12 +157,29 @@ two is created. When the second fails all the same, the error names the first on
 **Images.** Only the URLs of PNGs that `render_card` and `render_carousel` returned for the same
 tenant, within 24 hours after rendering, 1 to 20 of them. A created post keeps copies of its own.
 
-**What a post can have besides.** All five are optional, and only those that are set reach the
+**Videos.** A post shows either images or one video, which becomes a reel. claude.ai takes no
+videos as attachments, so `create_video_upload` returns a link, `upload_page`, that Claude shows
+the user. The page behind it takes one MP4 or MOV within an hour and refuses what does not fit, see
+[A video for a post](../uploads.md#a-video-for-a-post). `video_url` is known from the start, and
+Claude passes it as `video` once the user says that the video is uploaded, within 24 hours. A video
+that Claude made itself in its code execution environment goes there with the returned `command`
+instead.
+
+Facebook takes only videos in 9:16, at least 540 pixels wide and at most 90 seconds long, and
+`contentgun-publish` refuses any other when the post is created. The descriptions tell Claude to
+say so together with the link, and to offer a post on Instagram alone when Facebook refuses. With
+two texts, the post for Facebook is therefore created first when it shows a video: refused, it
+leaves nothing behind. The video of a planned post cannot be changed, only its cover. Meta gets the
+video when the post is due and works on it first, so a planned reel is out some minutes after its
+time.
+
+**What a post can have besides.** All six are optional, and only those that are set reach the
 service:
 
 | Parameter | Meaning |
 |---|---|
-| `alt_texts` | One text per image, up to 1000 characters, empty for an image without one. Claude knows the cards and always writes them itself |
+| `cover` | For a video only: the URL of a PNG from `render_card`, best in 9:16, which stands for the video before it plays. Without one, Meta takes a frame of the video |
+| `alt_texts` | For images only: one text per image, up to 1000 characters, empty for an image without one. Claude knows the cards and always writes them itself |
 | `first_comment` | A comment of the account under the post on every channel, up to 8000 characters and with Instagram 2200. Different comments per channel take two calls with one text each |
 | `collaborators` | Up to 3 user names, on Instagram only. Of two posts with different texts, only the one for Instagram gets them |
 | `place_id` | The number of a Facebook page with an address. The user has to name it |
@@ -174,16 +196,16 @@ Claude needs for "in 15 minutes".
 **Nothing public by accident.** The service publishes at once when a post has no `publish_at`, or
 one of now or up to a minute ago. So `schedule_post` requires the time, and both it and
 `update_post` refuse one that is less than two minutes ahead. `publish_now` cannot be undone: its
-description asks for the user's agreement to the final texts, images and accounts, and to the first
-comment, the collaborators and the place, which are public as well. It carries the hint
-`destructiveHint`, as `update_post` and `cancel_post` do.
+description asks for the user's agreement to the final texts, images and accounts, and to the cover,
+the first comment, the collaborators and the place, which are public as well. An uploaded video is
+no agreement. The tool carries the hint `destructiveHint`, as `update_post` and `cancel_post` do.
 
 **No post twice.** When no clear answer comes back, the post may exist all the same. The error then
 tells Claude to repeat exactly the same call within 10 minutes: the service answers `409` with the
-id of the post it has, and the tool returns that post. The service compares the text, the images and
-the channels, but neither the time nor the five fields above. For a post that exists for another
-time, lacks one of the channels or has another comment, for example, the tool says so and creates
-nothing. It points to `update_post` as long as the post is planned.
+id of the post it has, and the tool returns that post. The service compares the text, the images or
+the video, and the channels, but neither the time nor the six fields above. For a post that exists
+for another time, lacks one of the channels or has another comment, for example, the tool says so
+and creates nothing. It points to `update_post` as long as the post is planned.
 
 **What Instagram refuses.** The service leaves the format of the images, the 30 hashtags and the 20
 mentions to Instagram, which refuses a post only when it is due. The tools count both, and the 2200
@@ -195,19 +217,33 @@ the service itself refuses: of two posts, the first would exist by then.
 is still in progress, `failed` or `unknown`: look again, create the post again for that channel only,
 or let the user look at the account first.
 
-The first comment, and the AI label on Facebook, follow once the post is out, so each has a status
-of its own as well, in `comment` and `ai_label` of the channel. `publish_now` waits for them, too.
-When one of them fails, the post is out all the same: `notes` asks to add the missing part by hand
-and never to create the post again.
+The first comment, and on Facebook the AI label of images and the cover of a video, follow once the
+post is out, so each has a status of its own as well, in `comment`, `ai_label` and `cover` of the
+channel. `publish_now` waits for them, too. When one of them fails, the post is out all the same:
+`notes` asks to add the missing part by hand and never to create the post again.
 
 **Time limits.** Creating or changing a post may take 120 seconds, because the service has every
-image kept first. `publish_now` then looks every three seconds for up to 60 seconds. Creating and
-waiting end together after 200 seconds, because claude.ai gives up on a tool after 240. A post
-without an outcome by then is no error: the answer names its id.
+image or the video kept first. `publish_now` then looks every three seconds for up to 60 seconds,
+and with a video for up to 150, because Meta takes minutes to process one. Creating and waiting end
+together after 200 seconds, because claude.ai gives up on a tool after 240. A post without an
+outcome by then is no error: the answer names its id.
 
 `list_posts` shows at most 50 posts with the start of their text and of their comment, and says how
 many it left out. With `post_id` it shows one post with both in full, its alt texts and the URLs of
-its images. Fields that a post does not have are missing in every answer.
+its images or its video. Fields that a post does not have are missing in every answer.
+
+**Numbers.** `get_insights` asks for the posts that went out in the last 30 days unless it gets
+other days, at most the latest 50, and shows for every channel of a post what Meta counts: `views`,
+`reach`, `likes`, `comments`, `shares` and `saves`. `totals` adds them up per channel, all but the
+reach: it counts people, and someone who saw two posts would count twice. A few things to know:
+
+- Only posts made through ContentGun are in it, neither the followers nor the numbers of the whole
+  account.
+- The numbers are up to 48 hours late, and Facebook gives them only for a page with at least 100
+  likes. A number Meta does not name is missing in the answer, which is not the same as 0.
+- On Facebook, `likes` are all reactions, and there are no `saves`.
+- Four posts are asked at a time, all within 200 seconds. A post or a channel that fails says why in
+  `error` and leaves the others.
 
 claude.ai asks the user before every call until a tool is set to "Always allow" in the settings of
 the connector. To plan a whole day in one go, set `schedule_post` to that; `publish_now` is better
@@ -308,7 +344,7 @@ The server reads its settings from the environment only, never from `.env`.
 | `MCP_ACCESS_MINUTES` | no | Lifetime of an access token, 1 to 1440, default 60 |
 | `MCP_REDIRECT_URIS` | no | Further allowed callbacks, `https://` addresses, comma-separated |
 | `MCP_IMPRINT_URL`, `MCP_PRIVACY_URL` | no | Links in the footer of the sign-in page |
-| `ASSETS_TIMEOUT_S` | no | Time for one request to the service, the transcription service and the publishing service, default 30. Creating or changing a post has 120 seconds instead |
+| `ASSETS_TIMEOUT_S` | no | Time for one request to the service, the transcription service and the publishing service, default 30. Creating or changing a post has 120 seconds instead, and reading numbers up to 200 |
 | `TRANSCRIBE_BASE_URL` | no | Address of `contentgun-transcribe`, such as `http://transcribe:8040`. Without it there is no `transcribe_audio` |
 | `TRANSCRIBE_INTERNAL_KEY` | no | The `INTERNAL_KEY` of the transcription service, at least 32 characters, not `MCP_SECRET`. Empty takes `INTERNAL_KEY` |
 | `PUBLISH_BASE_URL` | no | Address of `contentgun-publish`, such as `http://publish:8050`. Without it there are no tools for posts |
@@ -394,9 +430,11 @@ registrations by the host of their callback, codes sent and held back, completed
 refused renewals with their reason, each with the tenant and the address masked to its first
 letter and domain (`t…@acme.example`). At start and after every change of the tenants file it
 logs how many addresses and domains it read, and each domain with its tenant. A post that is
-created, changed or cancelled gets a line with its tenant and its id. It never logs a token, a
-code, a client secret, `MCP_SECRET`, the text, first comment or alt texts of a post, the URL of an
-image or a full address, and an address that belongs to no tenant not at all.
+created, changed or cancelled gets a line with its tenant and its id, a link for a video one with
+the tenant, and a look at the numbers one with the tenant and how many posts it was about. It never
+logs a token, a code, a client secret, `MCP_SECRET`, the text, first comment or alt texts of a post,
+the numbers of a post, the URL of an image or a video or a full address, and an address that belongs
+to no tenant not at all.
 
 ## Limits
 

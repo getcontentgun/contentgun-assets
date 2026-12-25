@@ -91,12 +91,35 @@ class StoredFileResponse(BaseModel):
     pages: int | None = None
 
 
+class UploadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["video"] | None = None
+
+
 class UploadTicketResponse(BaseModel):
     ok: bool = True
-    upload_id: str
+    upload_id: str | None = None
     upload_url: str
+    url: str | None = None
     expires_at: str
     max_bytes: int
+
+
+class VideoInfo(BaseModel):
+    seconds: float
+    width: int
+    height: int
+
+
+class VideoUploadResponse(BaseModel):
+    ok: bool = True
+    kind: Literal["video"] = "video"
+    url: str
+    content_type: str
+    bytes: int
+    video: VideoInfo
+    expires_at: str
 
 
 class UploadResponse(BaseModel):
@@ -119,6 +142,7 @@ class KeptFileResponse(BaseModel):
     ok: bool = True
     url: str
     expires_at: int
+    video: VideoInfo | None = None
 
 
 class TenantSummary(BaseModel):

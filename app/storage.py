@@ -3,7 +3,8 @@ import math
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Protocol
+from tempfile import SpooledTemporaryFile
+from typing import BinaryIO, Protocol
 from urllib.parse import urlsplit
 
 import boto3
@@ -15,6 +16,7 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 CHUNK_BYTES = 65_536
+SPOOL_BYTES = 16_777_216
 MISSING_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
 BUCKET_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 
@@ -38,18 +40,22 @@ class Storage(Protocol):
     def location(self, key: str) -> str: ...
 
     def put(
-        self, key: str, data: bytes, content_type: str, metadata: Mapping[str, str]
+        self, key: str, data: bytes | BinaryIO, content_type: str, metadata: Mapping[str, str]
     ) -> None: ...
 
     def copy(
         self, source: str, target: str, content_type: str, metadata: Mapping[str, str]
     ) -> bool: ...
 
+    def rewrite(self, key: str, content_type: str, metadata: Mapping[str, str]) -> bool: ...
+
     def head(self, key: str) -> StoredObject | None: ...
 
     def get(self, key: str) -> bytes | None: ...
 
-    def open(self, key: str) -> tuple[StoredObject, Iterator[bytes]] | None: ...
+    def open(
+        self, key: str, span: tuple[int, int] | None = None
+    ) -> tuple[StoredObject, Iterator[bytes]] | None: ...
 
     def keys(self, prefix: str) -> list[str]: ...
 
@@ -97,7 +103,9 @@ class S3Storage:
         logger.warning("%s %s failed: %s", action, where, reason)
         return StorageError(f"{action} {where} failed: {reason}")
 
-    def put(self, key: str, data: bytes, content_type: str, metadata: Mapping[str, str]) -> None:
+    def put(
+        self, key: str, data: bytes | BinaryIO, content_type: str, metadata: Mapping[str, str]
+    ) -> None:
         try:
             self.client.put_object(
                 Bucket=self.bucket,
@@ -131,6 +139,22 @@ class S3Storage:
             raise self._failure("Copying", source, exc) from None
         return True
 
+    def rewrite(self, key: str, content_type: str, metadata: Mapping[str, str]) -> bool:
+        """Writes an object anew with a type and metadata of its own. False when there is none."""
+        # Never copied onto itself instead: Ceph has lost the data of objects over 4 MB that way.
+        opened = self.open(key)
+        if opened is None:
+            return False
+        with SpooledTemporaryFile(max_size=SPOOL_BYTES) as file:
+            try:
+                for chunk in opened[1]:
+                    file.write(chunk)
+            except (BotoCoreError, ClientError) as exc:
+                raise self._failure("Reading", key, exc) from None
+            file.seek(0)
+            self.put(key, file, content_type, metadata)
+        return True
+
     def head(self, key: str) -> StoredObject | None:
         try:
             answer = self.client.head_object(Bucket=self.bucket, Key=key)
@@ -152,9 +176,14 @@ class S3Storage:
         except (BotoCoreError, ClientError) as exc:
             raise self._failure("Reading", key, exc) from None
 
-    def open(self, key: str) -> tuple[StoredObject, Iterator[bytes]] | None:
+    def open(
+        self, key: str, span: tuple[int, int] | None = None
+    ) -> tuple[StoredObject, Iterator[bytes]] | None:
+        """An object and its body in chunks, or the part from the first to the last byte of
+        span."""
+        part = {} if span is None else {"Range": f"bytes={span[0]}-{span[1]}"}
         try:
-            answer = self.client.get_object(Bucket=self.bucket, Key=key)
+            answer = self.client.get_object(Bucket=self.bucket, Key=key, **part)
         except ClientError as exc:
             if _code(exc) in MISSING_CODES:
                 return None

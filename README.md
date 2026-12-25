@@ -11,7 +11,8 @@ template is addressed as `<bundle>/<template>`. The repository ships the built-i
 `bundles/demo/`, a neutral design in slate and amber: `card` and `card-image` for single cards,
 `quote` for quotes and testimonials, `code` for source code highlighted on the server, and
 `carousel-cover`, `carousel-content` and `carousel-closing` for the slides of a carousel.
-`GET /v1/templates` lists them with their formats and fields.
+`GET /v1/templates` lists them with their formats and fields, and `GET /v1/guide` returns them with
+sample texts and an example carousel per bundle.
 
 Every request belongs to a tenant, the owner of its key. A tenant sees the built-in bundles and
 its own, which live outside the repository in its folder under `BUNDLES_DIR`. A fresh clone has
@@ -19,8 +20,9 @@ one tenant, whose keys are `API_KEYS`; several tenants come from a tenants file,
 [docs/tenants/README.md](docs/tenants/README.md).
 
 Without storage nothing is stored: an image or icon, sent in the request or fetched by the service
-from an `https` URL, lives in the request only, the PNG or PDF in the response. With an S3-compatible bucket the service also hands out results as URLs,
-takes uploads through signed URLs and reads the bundles of the tenants from the bucket, see
+from an `https` URL, lives in the request only, the PNG or PDF in the response. With an
+S3-compatible bucket the service also hands out results as URLs, takes uploads through signed URLs,
+finished videos for posts included, and reads the bundles of the tenants from the bucket, see
 [docs/storage/README.md](docs/storage/README.md).
 
 ## Requirements
@@ -153,7 +155,8 @@ troubleshooting are in [docs/mcp/README.md](docs/mcp/README.md).
 
 The same folder holds the remote MCP server that claude.ai connects to as a custom connector.
 People sign in with a code sent to an address of their tenant, and it renders for that tenant
-with the internal key. Settings, sign-in and operation are in
+with the internal key. Together with `contentgun-publish` it also publishes and plans posts and
+shows their numbers. Settings, sign-in and operation are in
 [docs/mcp/remote.md](docs/mcp/remote.md).
 
 ## Documentation

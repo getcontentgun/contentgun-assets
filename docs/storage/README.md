@@ -1,10 +1,11 @@
 # Storage
 
-With an S3-compatible bucket the service can do four more things:
+With an S3-compatible bucket the service can do five more things:
 
 - **Results as a URL.** A render or document request with `"output": "url"` gets JSON with a URL instead of the file, see [`POST /v1/render`](../render.md#output-as-a-url).
 - **Kept results.** A result for a post that goes out later is kept longer, see [`POST /v1/files/keep`](../keep.md).
 - **Uploads.** A caller asks for an upload URL and puts an image or an icon there with a plain `PUT`, then names it in a render request instead of sending base64, see [Uploads](../uploads.md).
+- **Videos for posts.** A person uploads a video on a page of the service, which checks it and stores it for a post, see [A video for a post](../uploads.md#a-video-for-a-post).
 - **Bundles from the bucket.** The bundles of the tenants come from the bucket instead of a local folder, and [`POST /v1/admin/reload`](../admin-reload.md) picks up a change without a restart.
 
 The bucket stays private. Nothing is ever fetched from it directly: the service is the only way in
@@ -36,15 +37,15 @@ boto3.
 ## What lies in the bucket
 
 ```
-outputs/<tenant>/<random>/<file name>   results of "output": "url"
-posts/<tenant>/<random>/<file name>     copies of results, kept for a post
+outputs/<tenant>/<random>/<file name>   results of "output": "url", and videos for posts
+posts/<tenant>/<random>/<file name>     copies of both, kept for a post
 uploads/<tenant>/<upload id>            uploads, an image or an icon
 templates/<tenant>/<bundle>/…           the bundles of the tenants
 ```
 
 The random part of an output is 192 bits, so its URL cannot be guessed, and its copy below `posts/`
 has the same one. Every object under `outputs/`, `posts/` and `uploads/` carries its expiry as
-metadata.
+metadata, and a video its length and its size as well.
 
 ## How long files live
 
@@ -57,7 +58,7 @@ spare, two days for the default of 24 hours. The service itself deletes nothing.
 A copy below `posts/` is available until the time its [keep request](../keep.md) named, at most 199
 days ahead, and a rule of its own removes it after 200 days. A bucket counts these days from the
 last time an object was written, and prolonging a copy writes it again, so a post that is moved
-again and again keeps its images.
+again and again keeps its images and its video.
 
 ## Preparing a bucket
 

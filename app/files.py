@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Literal, TypeVar
 from weakref import WeakValueDictionary
 
@@ -15,6 +16,7 @@ from app.errors import ApiError
 from app.images import classify_upload
 from app.storage import Storage, StorageError, StoredObject, s3_storage, storage_settings
 from app.templating import NAME
+from app.video import Video
 
 T = TypeVar("T")
 
@@ -28,15 +30,20 @@ MAX_KEEP_DAYS = POSTS_DAYS - 1
 EXPIRES = "expires-at"
 KIND = "kind"
 UPLOAD_URL_SECONDS = 15 * 60
+VIDEO_URL_SECONDS = 60 * 60
 OUTPUT_TOKEN = re.compile(r"[A-Za-z0-9_-]{32}")
-OUTPUT_TYPES = {".png": "image/png", ".pdf": "application/pdf"}
-OUTPUT_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,99}\.(?:png|pdf)")
+VIDEO_SUFFIX = ".mp4"
+OUTPUT_TYPES = {".png": "image/png", ".pdf": "application/pdf", VIDEO_SUFFIX: "video/mp4"}
+OUTPUT_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,99}\.(?:png|pdf|mp4)")
 UPLOAD_ID = re.compile(r"up_[A-Za-z0-9_-]{24}")
+VIDEO_ID = re.compile(r"vd_[A-Za-z0-9_-]{32}")
 SIGNATURE = re.compile(r"[A-Za-z0-9_-]{43}")
 SECONDS = re.compile(r"[0-9]{1,12}")
 TOKEN_CONTEXT = b"contentgun-assets upload urls v1"
 UNAVAILABLE = "The file storage is not available, retry later."
 INVALID_UPLOAD_URL = "The upload URL is not valid."
+EXPIRED_UPLOAD_URL = "The upload URL has expired. Ask for a new one with POST /v1/uploads."
+USED_UPLOAD_URL = "The upload URL has been used already. Ask for a new one with POST /v1/uploads."
 
 
 def now() -> float:
@@ -64,6 +71,21 @@ def _expired(stored: StoredObject) -> bool:
     return not SECONDS.fullmatch(raw) or int(raw) <= now()
 
 
+def _video_of(stored: StoredObject) -> Video | None:
+    """The length and the size of a stored video, or None for any other file."""
+    values = stored.metadata
+    if "seconds" not in values:
+        return None
+    return Video(float(values["seconds"]), int(values["width"]), int(values["height"]))
+
+
+def _video_file(upload_id: str) -> tuple[str, str]:
+    """The random part and the file name of the output an uploaded video becomes. Both follow
+    from the id, so its URL is known before the video is there."""
+    token = upload_id.removeprefix("vd_")
+    return token, f"video_{hashlib.sha256(token.encode('ascii')).hexdigest()[:8]}{VIDEO_SUFFIX}"
+
+
 @dataclass(frozen=True)
 class SavedOutput:
     url: str
@@ -75,6 +97,7 @@ class SavedOutput:
 class KeptOutput:
     url: str
     expires_at: int
+    video: Video | None
 
 
 @dataclass(frozen=True)
@@ -82,6 +105,36 @@ class UploadTicket:
     upload_id: str
     url: str
     expires_at: int
+
+
+@dataclass(frozen=True)
+class VideoTicket:
+    upload_url: str
+    url: str
+    expires_at: int
+
+
+@dataclass(frozen=True)
+class UploadToken:
+    """What an upload URL names."""
+
+    tenant: str
+    upload_id: str
+    expires_at: int
+
+    @property
+    def is_video(self) -> bool:
+        return VIDEO_ID.fullmatch(self.upload_id) is not None
+
+    @property
+    def seconds_left(self) -> int:
+        return max(0, self.expires_at - int(now()))
+
+
+@dataclass(frozen=True)
+class StoredVideo:
+    url: str
+    video: Video
 
 
 @dataclass(frozen=True)
@@ -138,8 +191,10 @@ class Files:
             return None
         return stored
 
-    async def open_output(self, stored: StoredObject) -> Iterator[bytes] | None:
-        opened = await _run(self.storage.open, stored.key)
+    async def open_output(
+        self, stored: StoredObject, span: tuple[int, int] | None = None
+    ) -> Iterator[bytes] | None:
+        opened = await _run(self.storage.open, stored.key, span)
         return None if opened is None else opened[1]
 
     async def keep_output(self, tenant: str, url: str, until: int) -> KeptOutput:
@@ -162,32 +217,38 @@ class Files:
         async with lock:
             kept = await self.find_kept(tenant, token, file_name)
             if kept is not None and int(kept.metadata[EXPIRES]) >= until:
-                return KeptOutput(url=kept_url, expires_at=int(kept.metadata[EXPIRES]))
-            if not await self._write_kept(kept, tenant, token, file_name, until):
-                raise ApiError(
-                    404,
-                    "The output does not exist or has expired. An output is available for "
-                    f"{self.ttl_hours} hours after it was rendered.",
-                )
-        return KeptOutput(url=kept_url, expires_at=until)
+                return KeptOutput(kept_url, int(kept.metadata[EXPIRES]), _video_of(kept))
+            # The bucket copies an output by itself, a copy is prolonged through this service.
+            source = await self.find_output(tenant, token, file_name) or kept
+            if source is None or not await self._write_kept(
+                source, tenant, token, file_name, until
+            ):
+                raise self._nothing_to_keep(file_name)
+        return KeptOutput(kept_url, until, _video_of(source))
 
     async def _write_kept(
-        self, kept: StoredObject | None, tenant: str, token: str, file_name: str, until: int
+        self, source: StoredObject, tenant: str, token: str, file_name: str, until: int
     ) -> bool:
+        """Writes the copy from the output, or anew from itself once the output is gone."""
+        target = f"{POSTS}/{tenant}/{token}/{file_name}"
         content_type = self.output_type(file_name)
-        metadata = {EXPIRES: str(until)}
-        if kept is None:
-            output = await self.find_output(tenant, token, file_name)
-            target = f"{POSTS}/{tenant}/{token}/{file_name}"
-            return output is not None and await _run(
-                self.storage.copy, output.key, target, content_type, metadata
+        metadata = {**source.metadata, EXPIRES: str(until)}
+        if source.key == target:
+            return await _run(self.storage.rewrite, target, content_type, metadata)
+        return await _run(self.storage.copy, source.key, target, content_type, metadata)
+
+    def _nothing_to_keep(self, file_name: str) -> ApiError:
+        if file_name.endswith(VIDEO_SUFFIX):
+            return ApiError(
+                404,
+                "The video has not been uploaded yet or has expired. A video is available for "
+                f"{self.ttl_hours} hours after its upload.",
             )
-        # Never copied onto itself instead: Ceph has lost the data of objects over 4 MB that way.
-        data = await _run(self.storage.get, kept.key)
-        if data is None:
-            return False
-        await _run(self.storage.put, kept.key, data, content_type, metadata)
-        return True
+        return ApiError(
+            404,
+            "The output does not exist or has expired. An output is available for "
+            f"{self.ttl_hours} hours after it was rendered.",
+        )
 
     @staticmethod
     def output_type(file_name: str) -> str:
@@ -201,23 +262,38 @@ class Files:
         digest = hmac.new(self._key, message.encode("ascii"), hashlib.sha256).digest()
         return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
+    def _upload_url(self, tenant: str, upload_id: str, expires: int) -> str:
+        message = f"{tenant}.{upload_id}.{expires}"
+        return f"{self._public_url}/u/{message}.{self._signature(message)}"
+
     def new_upload(self, tenant: str) -> UploadTicket:
         upload_id = f"up_{secrets.token_urlsafe(18)}"
         expires = int(now()) + UPLOAD_URL_SECONDS
-        message = f"{tenant}.{upload_id}.{expires}"
-        url = f"{self._public_url}/u/{message}.{self._signature(message)}"
+        url = self._upload_url(tenant, upload_id, expires)
         return UploadTicket(upload_id=upload_id, url=url, expires_at=expires)
 
-    def check_upload_token(self, token: str) -> tuple[str, str]:
-        """The tenant and the upload id a token names, once its signature and its expiry are
-        checked."""
+    def new_video_upload(self, tenant: str) -> VideoTicket:
+        """A URL that takes one video, and the URL of the output the video becomes."""
+        upload_id = f"vd_{secrets.token_urlsafe(24)}"
+        expires = int(now()) + VIDEO_URL_SECONDS
+        return VideoTicket(
+            upload_url=self._upload_url(tenant, upload_id, expires),
+            url=self._video_url(tenant, upload_id),
+            expires_at=expires,
+        )
+
+    def _video_url(self, tenant: str, upload_id: str) -> str:
+        return f"{self._public_url}/o/{tenant}/{'/'.join(_video_file(upload_id))}"
+
+    def check_upload_token(self, token: str, expired_too: bool = False) -> UploadToken:
+        """What a token names, once its signature and its expiry are checked."""
         parts = token.split(".")
         if len(parts) != 4:
             raise ApiError(403, INVALID_UPLOAD_URL)
         tenant, upload_id, expires, signature = parts
         if not (
             NAME.fullmatch(tenant)
-            and UPLOAD_ID.fullmatch(upload_id)
+            and (UPLOAD_ID.fullmatch(upload_id) or VIDEO_ID.fullmatch(upload_id))
             and SECONDS.fullmatch(expires)
             and SIGNATURE.fullmatch(signature)
         ):
@@ -225,20 +301,16 @@ class Files:
         expected = self._signature(f"{tenant}.{upload_id}.{expires}")
         if not hmac.compare_digest(expected, signature):
             raise ApiError(403, INVALID_UPLOAD_URL)
-        if int(expires) <= now():
-            raise ApiError(
-                403, "The upload URL has expired. Ask for a new one with POST /v1/uploads."
-            )
-        return tenant, upload_id
+        checked = UploadToken(tenant, upload_id, int(expires))
+        if not checked.seconds_left and not expired_too:
+            raise ApiError(403, EXPIRED_UPLOAD_URL)
+        return checked
 
     async def save_upload(self, tenant: str, upload_id: str, data: bytes) -> SavedUpload:
         kind, content_type = classify_upload(data)
         key = f"{UPLOADS}/{tenant}/{upload_id}"
         if await _run(self.storage.head, key) is not None:
-            raise ApiError(
-                409,
-                "The upload URL has been used already. Ask for a new one with POST /v1/uploads.",
-            )
+            raise ApiError(409, USED_UPLOAD_URL)
         expires = int(now()) + self._ttl_seconds
         await _run(self.storage.put, key, data, content_type, {EXPIRES: str(expires), KIND: kind})
         return SavedUpload(
@@ -248,6 +320,31 @@ class Files:
             size=len(data),
             expires_at=expires,
         )
+
+    async def find_video(self, tenant: str, upload_id: str) -> StoredVideo | None:
+        """The video that came in under an upload id."""
+        stored = await self.find_output(tenant, *_video_file(upload_id))
+        video = None if stored is None else _video_of(stored)
+        return None if video is None else StoredVideo(self._video_url(tenant, upload_id), video)
+
+    async def save_video(
+        self, tenant: str, upload_id: str, path: Path, video: Video
+    ) -> SavedOutput:
+        """Stores a checked video as an output, so that a post can use it like a rendered card."""
+        if await self.find_video(tenant, upload_id) is not None:
+            raise ApiError(409, USED_UPLOAD_URL)
+        expires = int(now()) + self._ttl_seconds
+        metadata = {
+            EXPIRES: str(expires),
+            "seconds": str(video.seconds),
+            "width": str(video.width),
+            "height": str(video.height),
+        }
+        key = f"{OUTPUTS}/{tenant}/{'/'.join(_video_file(upload_id))}"
+        with path.open("rb") as file:
+            await _run(self.storage.put, key, file, OUTPUT_TYPES[VIDEO_SUFFIX], metadata)
+        url = self._video_url(tenant, upload_id)
+        return SavedOutput(url=url, expires_at=expires, size=path.stat().st_size)
 
     def uploads_of(self, tenant: str) -> "TenantUploads":
         return TenantUploads(self, tenant)

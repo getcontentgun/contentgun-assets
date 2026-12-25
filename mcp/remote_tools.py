@@ -187,6 +187,17 @@ class RemoteTools:
             "command": f'curl -sS -T FILE "{upload.upload_url}"',
         }
 
+    async def create_video_upload(self, tenant: str) -> dict[str, Any]:
+        upload = await self._client.for_tenant(tenant).create_video_upload()
+        logger.info("Handed out a video upload tenant=%s", tenant)
+        return {
+            "upload_page": upload.upload_url,
+            "video_url": upload.url,
+            "expires_at": upload.expires_at,
+            "max_bytes": upload.max_bytes,
+            "command": f'curl -sS -T FILE "{upload.upload_url}"',
+        }
+
     async def render_card(
         self,
         tenant: str,

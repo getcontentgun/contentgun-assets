@@ -130,6 +130,17 @@ async def test_a_kept_output_is_prolonged_after_the_output_is_gone(files, storag
     assert await files.find_kept(*path) is None
 
 
+async def test_while_the_output_lasts_the_bucket_copies_it_again(
+    files, storage, output, monkeypatch
+):
+    kept = await files.keep_output("acme", output, NOW + 10 * DAY)
+    monkeypatch.setattr(storage, "rewrite", None)
+    again = await files.keep_output("acme", output, NOW + 10 * DAY + 2)
+    assert (again.url, again.expires_at) == (kept.url, NOW + 10 * DAY + 2)
+    data, stored = storage.objects[key_of(kept.url)]
+    assert (data, stored.metadata) == (PNG, {EXPIRES: str(NOW + 10 * DAY + 2)})
+
+
 async def test_an_earlier_time_never_shortens_a_kept_output(files, storage, output):
     kept = await files.keep_output("acme", output, NOW + 30 * DAY)
     before = storage.objects[key_of(kept.url)][1]
@@ -228,7 +239,21 @@ def test_an_upload_url_names_its_tenant_and_upload(files):
     assert re.fullmatch(r"up_[A-Za-z0-9_-]{24}", ticket.upload_id)
     assert ticket.url.startswith(f"{FILES_URL}/u/acme.{ticket.upload_id}.")
     assert ticket.expires_at == NOW + 15 * 60
-    assert files.check_upload_token(token_of(ticket.url)) == ("acme", ticket.upload_id)
+    checked = files.check_upload_token(token_of(ticket.url))
+    assert (checked.tenant, checked.upload_id) == ("acme", ticket.upload_id)
+    assert (checked.is_video, checked.seconds_left) == (False, 15 * 60)
+
+
+def test_the_url_of_a_video_is_known_before_it_is_uploaded(files):
+    ticket = files.new_video_upload("acme")
+    assert re.fullmatch(
+        rf"{FILES_URL}/o/acme/[A-Za-z0-9_-]{{32}}/video_[0-9a-f]{{8}}\.mp4", ticket.url
+    )
+    assert ticket.expires_at == NOW + 60 * 60
+    checked = files.check_upload_token(token_of(ticket.upload_url))
+    assert (checked.tenant, checked.is_video, checked.seconds_left) == ("acme", True, 60 * 60)
+    assert checked.upload_id == f"vd_{ticket.url.split('/')[-2]}"
+    assert files.new_video_upload("acme").url != ticket.url
 
 
 def test_every_upload_url_is_new(files):
@@ -275,6 +300,7 @@ def test_an_upload_url_expires_after_fifteen_minutes(files, clock):
         files.check_upload_token(token)
     assert excinfo.value.status_code == 403
     assert excinfo.value.message.startswith("The upload URL has expired.")
+    assert files.check_upload_token(token, expired_too=True).seconds_left == 0
 
 
 @pytest.mark.parametrize(

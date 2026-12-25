@@ -4,8 +4,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from client import AssetsApiError, AssetsClient
+from client import Addition, AssetsApiError, AssetsClient, Insight, PublishClient, VideoUpload
 from config import Config
+from remote_config import ServiceSettings
 
 KEY = "client-secret-key"
 BASE_URL = "http://assets.test"
@@ -259,6 +260,98 @@ async def test_an_upload_is_read_from_the_answer():
     broken = client_for(lambda request: httpx.Response(200, json=answer | {"max_bytes": "100"}))
     with pytest.raises(AssetsApiError, match="Unexpected response"):
         await broken.create_upload()
+
+
+async def test_a_video_upload_names_the_address_the_video_will_have():
+    seen = []
+    answer = {
+        "ok": True,
+        "upload_url": "https://files.test/u/token",
+        "url": "https://files.test/o/default/token/video_1a2b3c4d.mp4",
+        "expires_at": "2026-11-18T13:00:00Z",
+        "max_bytes": 300_000_000,
+    }
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json=answer)
+
+    upload = await client_for(handler).create_video_upload()
+    assert seen == [{"kind": "video"}]
+    assert upload == VideoUpload(**{name: answer[name] for name in answer if name != "ok"})
+    # A service from before the videos ignores the body and answers with an upload for an image.
+    older = answer | {"upload_id": "up_x", "url": None}
+    broken = client_for(lambda request: httpx.Response(200, json=older))
+    with pytest.raises(AssetsApiError, match="Unexpected response"):
+        await broken.create_video_upload()
+
+
+TARGET = {
+    "channel": "facebook",
+    "status": "published",
+    "published_at": None,
+    "permalink": None,
+    "error": None,
+    "comment": None,
+    "ai_label": None,
+}
+POST = {
+    "id": "po_" + "0" * 24,
+    "text": "Hallo",
+    "publish_at": "2027-01-10T17:00:00Z",
+    "media": ["https://files.test/p/default/token/video_1a2b3c4d.mp4"],
+    "alt_texts": [""],
+    "first_comment": "",
+    "collaborators": [],
+    "place_id": "",
+    "ai_generated": False,
+}
+
+
+def publish_client(answer) -> PublishClient:
+    settings = ServiceSettings("http://publish.test", KEY, 5.0)
+    return PublishClient(settings, httpx.MockTransport(lambda request: answer))
+
+
+async def test_the_numbers_of_a_post_leave_out_what_nobody_counted():
+    targets = [
+        {"channel": "instagram", "views": 1520, "comments": 0, "saves": None, "error": None},
+        {"channel": "facebook", "views": None, "reach": 0.5, "error": "Meta is away."},
+    ]
+    answer = httpx.Response(200, json={"ok": True, "insights": {"id": "po_1", "targets": targets}})
+    assert await publish_client(answer).insights("po_1", 5.0) == [
+        Insight("instagram", {"views": 1520, "comments": 0}, None),
+        Insight("facebook", {"reach": 0.5}, "Meta is away."),
+    ]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"ok": True},
+        {"ok": True, "insights": None},
+        {"ok": True, "insights": {"targets": [{"views": 1}]}},
+        {"ok": True, "insights": {"targets": [None]}},
+        [],
+    ],
+)
+async def test_numbers_without_their_channels_are_unexpected(answer):
+    client = publish_client(httpx.Response(200, json=answer))
+    with pytest.raises(AssetsApiError, match="Unexpected response"):
+        await client.insights("po_1", 5.0)
+
+
+async def test_a_post_is_read_with_its_cover_and_without_one():
+    async def read(post, target):
+        body = POST | post | {"targets": [TARGET | target]}
+        answer = httpx.Response(200, json={"ok": True, "post": body})
+        return await publish_client(answer).post(POST["id"])
+
+    for post in (await read({}, {}), await read({"cover": ""}, {"cover": None})):
+        assert (post.cover, post.targets[0].cover) == ("", None)
+    cover = "https://files.test/p/default/token/card.png"
+    post = await read({"cover": cover}, {"cover": {"status": "failed", "error": "No."}})
+    assert (post.cover, post.targets[0].cover) == (cover, Addition("failed", "No."))
 
 
 async def test_the_guide_returns_its_bundles_and_templates():

@@ -1,5 +1,6 @@
 from collections.abc import Iterator, Mapping
 from pathlib import Path
+from typing import BinaryIO
 
 from app.storage import StorageError, StoredObject
 
@@ -19,12 +20,12 @@ class MemoryStorage:
     def location(self, key: str) -> str:
         return f"memory://test/{key}"
 
-    def put(self, key: str, data: bytes, content_type: str, metadata: Mapping[str, str]) -> None:
+    def put(
+        self, key: str, data: bytes | BinaryIO, content_type: str, metadata: Mapping[str, str]
+    ) -> None:
         self._check()
-        self.objects[key] = (
-            bytes(data),
-            StoredObject(key, len(data), content_type, dict(metadata)),
-        )
+        data = data if isinstance(data, bytes) else data.read()
+        self.objects[key] = (data, StoredObject(key, len(data), content_type, dict(metadata)))
 
     def copy(
         self, source: str, target: str, content_type: str, metadata: Mapping[str, str]
@@ -34,6 +35,13 @@ class MemoryStorage:
         if data is None:
             return False
         self.put(target, data, content_type, metadata)
+        return True
+
+    def rewrite(self, key: str, content_type: str, metadata: Mapping[str, str]) -> bool:
+        data = self.get(key)
+        if data is None:
+            return False
+        self.put(key, data, content_type, metadata)
         return True
 
     def head(self, key: str) -> StoredObject | None:
@@ -46,12 +54,16 @@ class MemoryStorage:
         found = self.objects.get(key)
         return None if found is None else found[0]
 
-    def open(self, key: str) -> tuple[StoredObject, Iterator[bytes]] | None:
+    def open(
+        self, key: str, span: tuple[int, int] | None = None
+    ) -> tuple[StoredObject, Iterator[bytes]] | None:
         self._check()
         found = self.objects.get(key)
         if found is None:
             return None
         data, stored = found
+        if span is not None:
+            data = data[span[0] : span[1] + 1]
         return stored, iter([data[:7], data[7:]])
 
     def keys(self, prefix: str) -> list[str]:

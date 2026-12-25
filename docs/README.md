@@ -9,10 +9,11 @@ Base URL in development: `http://127.0.0.1:8010`
 | `GET` | [`/v1/guide`](guide.md) | yes | The templates with their sample texts and the example carousel of every bundle, for help in a chat |
 | `POST` | [`/v1/render`](render.md) | yes | Renders a card and returns the PNG |
 | `POST` | [`/v1/document`](document.md) | yes | Renders several slides into one PDF, one page per slide, for LinkedIn |
-| `POST` | [`/v1/uploads`](uploads.md) | yes | Hands out a signed URL for one upload of an image or an icon (storage only) |
+| `POST` | [`/v1/uploads`](uploads.md) | yes | Hands out a signed URL for one upload of an image, an icon or a video (storage only) |
 | `PUT` | [`/u/<token>`](uploads.md#put-utoken) | the URL | Takes the upload (storage only) |
-| `GET` | [`/o/…`](files.md) | the URL | Serves a result stored with `"output": "url"` (storage only) |
-| `POST` | [`/v1/files/keep`](keep.md) | keep key | Keeps a stored result for a post that goes out later (storage only) |
+| `GET` | [`/u/<token>`](uploads.md#get-utoken) | the URL | The page where a person uploads a video for a post (storage only) |
+| `GET` | [`/o/…`](files.md) | the URL | Serves a result stored with `"output": "url"`, or an uploaded video (storage only) |
+| `POST` | [`/v1/files/keep`](keep.md) | keep key | Keeps a stored result or a video for a post that goes out later (storage only) |
 | `GET` | [`/p/…`](files.md) | the URL | Serves the copy of a result kept for a post (storage only) |
 | `POST` | [`/v1/admin/reload`](admin-reload.md) | internal key | Loads the tenants and their bundles again |
 | `GET` | [`/v1/debug`](debug-index.md) | no | Links every template, format and variant into the debug route (development only) |
@@ -40,8 +41,8 @@ All error responses use the same envelope:
 ```
 
 On success the render endpoint answers with the raw PNG, the document endpoint with the raw PDF,
-both with JSON instead for `"output": "url"`, `/o/…` and `/p/…` with the stored file, and the
-debug routes with HTML or the sample files. Every other response is JSON.
+both with JSON instead for `"output": "url"`, `/o/…` and `/p/…` with the stored file, `GET /u/…`
+with an HTML page, and the debug routes with HTML or the sample files. Every other response is JSON.
 
 Every response carries an `X-Request-Id` header, and the same id appears in the server log lines
 for that request. The log lines, as text or as JSON with `LOG_FORMAT=json`, are described in

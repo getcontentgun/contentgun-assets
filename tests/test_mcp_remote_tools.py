@@ -28,6 +28,12 @@ from tests.mcp_remote import (
 
 STORED = "https://files.test/o/default/" + "A" * 32 + "/"
 UPLOAD_URL = "https://files.test/u/default.up_abcdefghijklmnopqrstuvwx.1795000000.signature"
+VIDEO_TICKET = {
+    "upload_url": "https://files.test/u/default.vd_abcdefghijklmnopqrstuvwx.1795000000.signature",
+    "url": "https://files.test/o/default/" + "B" * 32 + "/video_1a2b3c4d.mp4",
+    "expires_at": "2026-11-18T13:00:00Z",
+    "max_bytes": 300_000_000,
+}
 TRANSCRIPTION_ID = "tr_abcdefghijklmnopqrstuvwx"
 RECORDING_URL = f"https://files.test/t/default.{TRANSCRIPTION_ID}.1795000000.Xk-_9?language=de-DE"
 TRANSCRIBE_KEY = "transcribe-key-of-the-test-suite-0123456789"
@@ -124,6 +130,8 @@ class FakeService:
                     "max_seconds": 18_000,
                 },
             )
+        if path == "/v1/uploads" and request.content == b'{"kind":"video"}':
+            return httpx.Response(200, json={"ok": True, **VIDEO_TICKET})
         if path == "/v1/uploads":
             return httpx.Response(
                 200,
@@ -457,6 +465,28 @@ async def test_create_upload_returns_the_url_and_the_command_to_run():
         "command": f'curl -sS -T FILE "{UPLOAD_URL}"',
     }
     assert service.paths() == ["/v1/uploads"]
+
+
+async def test_create_video_upload_returns_the_page_and_the_url_of_the_later_video(caplog):
+    caplog.set_level(logging.DEBUG)
+    service = FakeService()
+    config = remote_config(publish=ServiceSettings("http://publish.test", "p" * 40, 5.0))
+    async with connected(service, config) as (remote, token):
+        result = await tool(remote.client, token, "create_video_upload")
+    assert result["structuredContent"] == {
+        "upload_page": VIDEO_TICKET["upload_url"],
+        "video_url": VIDEO_TICKET["url"],
+        "expires_at": "2026-11-18T13:00:00Z",
+        "max_bytes": 300_000_000,
+        "command": f'curl -sS -T FILE "{VIDEO_TICKET["upload_url"]}"',
+    }
+    [request] = service.requests
+    assert str(request.url) == "http://assets.test/v1/uploads"
+    assert request.headers["x-contentgun-tenant"] == "default"
+    messages = [record.getMessage() for record in caplog.records]
+    assert "Handed out a video upload tenant=default" in messages
+    for part in ("files.test", "/u/", "/o/", "vd_"):
+        assert not [message for message in messages if part in message]
 
 
 async def test_a_carousel_renders_every_slide_and_lists_their_urls_in_order():

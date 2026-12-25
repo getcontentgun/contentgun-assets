@@ -147,7 +147,7 @@ any other caller.
 - A template of another tenant is a `400` for an unknown template, never a `403`, and the list of available templates in the message names only the caller's own. Nothing tells a tenant what others have.
 - [`/health`](../health.md) needs no key, so it lists the built-in templates only, never a tenant or a template of one.
 - The log lines of render and document name the tenant, never a key or a hash.
-- Uploads and stored results belong to their tenant: an upload of another tenant is an unknown upload, and the bucket keeps them below `uploads/<tenant>/`, `outputs/<tenant>/` and, for the copies kept for posts, `posts/<tenant>/`.
+- Uploads, videos and stored results belong to their tenant: an upload of another tenant is an unknown upload, and the bucket keeps them below `uploads/<tenant>/`, `outputs/<tenant>/` and, for the copies kept for posts, `posts/<tenant>/`.
 - The [debug routes](../debug-index.md), unauthenticated and for development only, take the tenant as a query parameter.
 
 ## Startup validation

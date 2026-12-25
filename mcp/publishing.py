@@ -2,14 +2,23 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from client import POST_ID, Addition, AssetsApiError, Post, PublishClient, Target, Wording
+from client import (
+    POST_ID,
+    Addition,
+    AssetsApiError,
+    Insight,
+    Post,
+    PublishClient,
+    Target,
+    Wording,
+)
 from errors import AssetsError
 
 logger = logging.getLogger(__name__)
@@ -33,6 +42,11 @@ MAX_HASHTAGS = 30
 MAX_MENTIONS = 20
 MAX_LISTED = 50
 EXCERPT = 100
+VIDEO_SUFFIX = ".mp4"
+INSIGHT_DAYS = 30
+INSIGHTS_AT_ONCE = 4
+# Without reach: it counts people, and one who saw two posts would count twice.
+SUMMED = ("views", "likes", "comments", "shares", "saves")
 
 # The service publishes at once when the time is now or up to a minute ago.
 LEAD = timedelta(minutes=2)
@@ -40,6 +54,7 @@ LEAD = timedelta(minutes=2)
 CALL_S = 200.0
 WRITE_S = 120.0
 WAIT_S = 60.0
+VIDEO_WAIT_S = 150.0
 PAUSE_S = 3.0
 
 MOMENT = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?")
@@ -55,6 +70,11 @@ LOOK = "It may have worked all the same: read the post with list_posts and its p
 NOT_CONNECTED = (
     "No account is connected for this team. The operator of ContentGun connects one; tell the user."
 )
+INSIGHTS = (
+    "The numbers are those of Meta and up to 48 hours late. A missing one is unknown: Meta does "
+    "not give it, or not yet."
+)
+NO_TIME = "There was no time left to ask for this post. Ask for fewer days."
 NOTES = {
     "publishing": "publishing: Meta has not confirmed the post yet. Look again in a minute with "
     "list_posts and its post_id, and do not publish it again.",
@@ -64,25 +84,28 @@ NOTES = {
     "at the account before you create it again.",
 }
 ADDITION_NOTES = {
-    "publishing": "comment or ai_label publishing: the post is out, and this is still being added. "
-    "Look again in a minute with list_posts and its post_id.",
-    "failed": "comment or ai_label failed: the post is out, only this is missing there, and error "
-    "says why. The user has to add it by hand on that channel. Never create the post again for it.",
-    "unknown": "comment or ai_label unknown: the post is out, but this may be missing there. The "
-    "user has to look at the post and add it by hand if so. Never create the post again for it.",
+    "publishing": "comment, ai_label or cover publishing: the post is out, and this is still being "
+    "added. Look again in a minute with list_posts and its post_id.",
+    "failed": "comment, ai_label or cover failed: the post is out, only this is missing there, and "
+    "error says why. The user has to add it by hand on that channel. Never create the post again "
+    "for it.",
+    "unknown": "comment, ai_label or cover unknown: the post is out, but this may be missing "
+    "there. The user has to look at the post and add it by hand if so. Never create the post "
+    "again for it.",
 }
 
 
 @dataclass(frozen=True)
 class Extras:
-    """What a post can have besides its text and images. None is not given; in a change, an empty
-    value takes the field away."""
+    """What a post can have besides its text and its images or its video. None is not given; in a
+    change, an empty value takes the field away."""
 
     alt_texts: Sequence[str] | None = None
     first_comment: str | None = None
     collaborators: Sequence[str] | None = None
     place_id: str | None = None
     ai_generated: bool | None = None
+    cover: str | None = None
 
     def given(self) -> dict[str, Any]:
         """What was given, in the form the service stores it."""
@@ -93,6 +116,7 @@ class Extras:
             and tuple(name.strip().removeprefix("@") for name in self.collaborators),
             "place_id": self.place_id and self.place_id.strip(),
             "ai_generated": self.ai_generated,
+            "cover": self.cover and self.cover.strip(),
         }
         return {name: value for name, value in fields.items() if value is not None}
 
@@ -108,6 +132,21 @@ class Draft:
     channels: tuple[str, ...]
     text: str
     fields: Mapping[str, Any]
+
+
+def media_of(images: Sequence[str] | None, video: str | None) -> tuple[str, ...]:
+    """What a post shows: its images, or its one video."""
+    if images and video:
+        raise AssetsError("A post has either images or a video. Pass one of them.")
+    if images:
+        return tuple(images)
+    if video and has_video([video]):
+        return (video,)
+    raise AssetsError("Pass images, or as video the video_url that create_video_upload returned.")
+
+
+def has_video(media: Sequence[str]) -> bool:
+    return any(url.endswith(VIDEO_SUFFIX) for url in media)
 
 
 def drafts_of(instagram_text: str | None, facebook_text: str | None, extras: Extras) -> list[Draft]:
@@ -130,7 +169,7 @@ def drafts_of(instagram_text: str | None, facebook_text: str | None, extras: Ext
 
 
 def problem_of(
-    channels: Collection[str], text: str, images: Sequence[str], fields: Mapping[str, Any]
+    channels: Collection[str], text: str, media: Sequence[str], fields: Mapping[str, Any]
 ) -> str | None:
     """Why the service or Meta would refuse the post, as far as it shows beforehand. The service
     leaves the format of the images, the hashtags and the mentions to Meta, which refuses the post
@@ -149,9 +188,14 @@ def problem_of(
                 f"first_comment has {len(comment)}."
             )
     alt_texts = fields.get("alt_texts")
-    if alt_texts and len(alt_texts) != len(images):
+    if has_video(media):
+        if alt_texts:
+            return "A video has no alt texts. Leave alt_texts out."
+    elif fields.get("cover"):
+        return "Only a video has a cover, and this post shows images. Leave cover out."
+    elif alt_texts and len(alt_texts) != len(media):
         return (
-            f"alt_texts needs one text per image, so {len(images)}, and has {len(alt_texts)}. "
+            f"alt_texts needs one text per image, so {len(media)}, and has {len(alt_texts)}. "
             "Pass an empty one for an image without."
         )
     if "instagram" not in channels:
@@ -165,7 +209,7 @@ def problem_of(
         found = len(pattern.findall(text))
         if found > most:
             return f"Instagram takes at most {most} {kind}, and this text has {found}."
-    tall = [str(number) for number, url in enumerate(images, 1) if TALL.search(url)]
+    tall = [str(number) for number, url in enumerate(media, 1) if TALL.search(url)]
     if tall:
         return (
             f"Instagram takes no 9:16, the format of image {', '.join(tall)}. Render it as 4:5 or "
@@ -200,13 +244,17 @@ def _state(post: Post) -> str:
 
 
 def _additions(target: Target) -> dict[str, Addition]:
-    parts = {"comment": target.comment, "ai_label": target.ai_label}
+    parts = {"comment": target.comment, "ai_label": target.ai_label, "cover": target.cover}
     return {name: part for name, part in parts.items() if part is not None}
 
 
 def _start(text: str) -> str:
     line = " ".join(text.split())
     return line if len(line) <= EXCERPT else f"{line[:EXCERPT].rstrip()}…"
+
+
+def _media_count(post: Post) -> dict[str, Any]:
+    return {"has_video": True} if has_video(post.media) else {"image_count": len(post.media)}
 
 
 def _shown(post: Post, *, whole: bool = False) -> dict[str, Any]:
@@ -232,14 +280,14 @@ def _shown(post: Post, *, whole: bool = False) -> dict[str, Any]:
     if whole:
         content = {
             "text": post.text,
-            "images": list(post.media),
+            **({"video": post.media[0]} if has_video(post.media) else {"images": list(post.media)}),
             "alt_texts": list(post.alt_texts) if any(post.alt_texts) else None,
             "first_comment": post.first_comment,
         }
     else:
         content = {
             "text_start": _start(post.text),
-            "image_count": len(post.media),
+            **_media_count(post),
             "alt_text_count": len([text for text in post.alt_texts if text]),
             "first_comment_start": _start(post.first_comment),
         }
@@ -247,17 +295,58 @@ def _shown(post: Post, *, whole: bool = False) -> dict[str, Any]:
         "collaborators": list(post.collaborators),
         "place_id": post.place_id,
         "ai_generated": post.ai_generated,
+        "cover": post.cover,
     }
     return shown | {name: value for name, value in content.items() if value}
 
 
+def _measured(post: Post, insights: Sequence[Insight] | AssetsApiError) -> dict[str, Any]:
+    """A post with its numbers, or with the reason why there are none."""
+    shown = {
+        "post_id": post.id,
+        "publish_at": _berlin(post.publish_at),
+        "text_start": _start(post.text),
+        **_media_count(post),
+    }
+    if isinstance(insights, AssetsApiError):
+        return shown | {"error": str(insights)}
+    links = {target.channel: target.permalink for target in post.targets}
+    channels = []
+    for insight in insights:
+        details = {"link": links.get(insight.channel), "error": insight.error}
+        channels.append(
+            {"channel": insight.channel}
+            | insight.numbers
+            | {name: value for name, value in details.items() if value}
+        )
+    return shown | {"channels": channels}
+
+
+def _totals(insights: Iterable[Insight]) -> dict[str, dict[str, int | float]]:
+    """The sums of every channel, over the posts it gives numbers for."""
+    totals: dict[str, dict[str, int | float]] = {}
+    for insight in insights:
+        if insight.numbers:
+            total = totals.setdefault(insight.channel, {"posts": 0})
+            total["posts"] += 1
+            for name in SUMMED:
+                if name in insight.numbers:
+                    total[name] = total.get(name, 0) + insight.numbers[name]
+    return totals
+
+
 def _in_progress(post: Post) -> bool:
-    """Whether a channel, its first comment or its AI label has no outcome yet."""
+    """Whether a channel or something that follows its post has no outcome yet."""
     return any(
         target.status in ("scheduled", "publishing")
         or any(part.status == "publishing" for part in _additions(target).values())
         for target in post.targets
     )
+
+
+def _file(url: str) -> str:
+    """The end of an address, which an output and the copy the service keeps of it share."""
+    return "/".join(url.split("/")[-3:])
 
 
 def _differing(post: Post, draft: Draft) -> list[str]:
@@ -268,10 +357,14 @@ def _differing(post: Post, draft: Draft) -> list[str]:
         "collaborators": (),
         "place_id": "",
         "ai_generated": False,
+        "cover": "",
     } | draft.fields
     if "instagram" not in draft.channels:
         del wanted["collaborators"]
-    return [name for name, value in wanted.items() if value != getattr(post, name)]
+    found = {name: getattr(post, name) for name in wanted}
+    for values in (wanted, found):
+        values["cover"] = _file(values["cover"])
+    return [name for name, value in wanted.items() if value != found[name]]
 
 
 def _unclear(exc: AssetsApiError) -> bool:
@@ -297,31 +390,35 @@ class Publishing:
     async def publish_now(
         self,
         tenant: str,
-        images: Sequence[str],
+        images: Sequence[str] | None,
         instagram_text: str | None = None,
         facebook_text: str | None = None,
         extras: Extras = NO_EXTRAS,
+        video: str | None = None,
     ) -> dict[str, Any]:
         client = self._client.for_tenant(tenant)
         deadline = self._clock() + CALL_S
+        media = media_of(images, video)
         drafts = drafts_of(instagram_text, facebook_text, extras)
-        posts = await self._create(client, tenant, drafts, images, None, deadline)
+        posts = await self._create(client, tenant, drafts, media, None, deadline)
         return self._answer(await self._settled(client, posts, deadline))
 
     async def schedule_post(
         self,
         tenant: str,
-        images: Sequence[str],
+        images: Sequence[str] | None,
         publish_at: str,
         instagram_text: str | None = None,
         facebook_text: str | None = None,
         extras: Extras = NO_EXTRAS,
+        video: str | None = None,
     ) -> dict[str, Any]:
         client = self._client.for_tenant(tenant)
         deadline = self._clock() + CALL_S
+        media = media_of(images, video)
         drafts = drafts_of(instagram_text, facebook_text, extras)
         moment = self._moment(publish_at)
-        return self._answer(await self._create(client, tenant, drafts, images, moment, deadline))
+        return self._answer(await self._create(client, tenant, drafts, media, moment, deadline))
 
     async def list_posts(
         self,
@@ -373,10 +470,15 @@ class Publishing:
         if not changes:
             raise AssetsError(
                 "Pass what to change: publish_at, text, channels, images, alt_texts, "
-                "first_comment, collaborators, place_id or ai_generated."
+                "first_comment, collaborators, place_id, ai_generated or cover."
             )
         if changes.keys() != {"publish_at"}:
             before = await client.post(post_id)
+            if images and has_video(before.media):
+                raise AssetsError(
+                    "This post has a video, which cannot be changed. Cancel the post and plan it "
+                    "anew. The post was not changed."
+                )
             goes_to = channels or [target.channel for target in before.targets]
             if before.collaborators and "instagram" not in goes_to:
                 changes.setdefault("collaborators", ())
@@ -409,19 +511,83 @@ class Publishing:
         logger.info("Cancelled a post tenant=%s post=%s", tenant, post.id)
         return self._answer([post])
 
+    async def get_insights(
+        self,
+        tenant: str,
+        from_day: date | None = None,
+        to_day: date | None = None,
+        post_id: str | None = None,
+    ) -> dict[str, Any]:
+        client = self._client.for_tenant(tenant)
+        deadline = self._clock() + CALL_S
+        if post_id is not None:
+            posts = [await client.post(_id(post_id))]
+            if all(target.status != "published" for target in posts[0].targets):
+                raise AssetsError(f"The post has no numbers. It is {_state(posts[0])}.")
+        else:
+            last = to_day or self._now().astimezone(BERLIN).date()
+            first = from_day or last - timedelta(days=INSIGHT_DAYS - 1)
+            if last < first:
+                raise AssetsError(
+                    "to_day, which is today unless you pass it, lies before from_day."
+                )
+            posts = await client.posts(
+                {
+                    "from": _midnight(first),
+                    "to": _midnight(last + timedelta(days=1)),
+                    "status": "published",
+                }
+            )
+        latest = posts[-MAX_LISTED:]
+        found = await self._insights(client, latest, deadline)
+        failures = [entry for entry in found if isinstance(entry, AssetsApiError)]
+        if failures and len(failures) == len(found):
+            raise failures[0]
+        logger.info("Read the numbers of posts tenant=%s posts=%d", tenant, len(latest))
+        answer = self._times() | {"posts": list(map(_measured, latest, found))}
+        if len(latest) > 1:
+            answer["totals"] = _totals(
+                insight for entry in found if isinstance(entry, list) for insight in entry
+            )
+        notes = [INSIGHTS] if posts else ["No post of ContentGun went out in this time."]
+        if len(posts) > len(latest):
+            notes.append(
+                f"These are the latest {len(latest)} of {len(posts)} posts. Narrow the time with "
+                "from_day and to_day for the others."
+            )
+        return answer | {"notes": notes}
+
+    async def _insights(
+        self, client: PublishClient, posts: Sequence[Post], deadline: float
+    ) -> list[list[Insight] | AssetsApiError]:
+        """The numbers of every post, or why there are none. One that fails leaves the others."""
+        limit = asyncio.Semaphore(INSIGHTS_AT_ONCE)
+
+        async def ask(post: Post) -> list[Insight] | AssetsApiError:
+            async with limit:
+                seconds = deadline - self._clock()
+                if seconds < 1:
+                    return AssetsApiError(NO_TIME)
+                try:
+                    return await client.insights(post.id, seconds)
+                except AssetsApiError as exc:
+                    return exc
+
+        return await asyncio.gather(*map(ask, posts))
+
     async def _create(
         self,
         client: PublishClient,
         tenant: str,
         drafts: Sequence[Draft],
-        images: Sequence[str],
+        media: Sequence[str],
         moment: datetime | None,
         deadline: float,
     ) -> list[Post]:
         """Creates the posts one after the other, due at moment or at once without one. What can
         be checked is checked before the first, so that none is left alone."""
         for draft in drafts:
-            if problem := problem_of(draft.channels, draft.text, images, draft.fields):
+            if problem := problem_of(draft.channels, draft.text, media, draft.fields):
                 raise AssetsError(f"{problem} No post was created.")
         if len(drafts) > 1:
             connected = await client.channels()
@@ -430,10 +596,12 @@ class Publishing:
                 raise AssetsError(
                     f"{_names(missing)} is not connected for this team. No post was created."
                 )
+        # Of a video that passed the upload, Facebook alone may refuse the length or the format.
+        ordered = drafts[::-1] if has_video(media) else drafts
         posts: list[Post] = []
-        for draft in drafts:
+        for draft in ordered:
             try:
-                post = await self._create_one(client, tenant, draft, images, moment, deadline)
+                post = await self._create_one(client, tenant, draft, media, moment, deadline)
             except AssetsApiError as exc:
                 raise AssetsError(self._reason(exc, draft, posts)) from None
             posts.append(post)
@@ -444,11 +612,11 @@ class Publishing:
         client: PublishClient,
         tenant: str,
         draft: Draft,
-        images: Sequence[str],
+        media: Sequence[str],
         moment: datetime | None,
         deadline: float,
     ) -> Post:
-        body = {"text": draft.text, "channels": list(draft.channels), "media": list(images)}
+        body = {"text": draft.text, "channels": list(draft.channels), "media": list(media)}
         body |= draft.fields
         if moment is not None:
             body["publish_at"] = moment.isoformat()
@@ -462,18 +630,19 @@ class Publishing:
             self._check_existing(post, draft, moment)
             return post
         logger.info(
-            "Created a post tenant=%s post=%s channels=%s images=%d publish_at=%s",
+            "Created a post tenant=%s post=%s channels=%s %s=%d publish_at=%s",
             tenant,
             post.id,
             ",".join(draft.channels),
-            len(images),
+            "videos" if has_video(media) else "images",
+            len(media),
             "now" if moment is None else moment.isoformat(),
         )
         return post
 
     def _check_existing(self, post: Post, draft: Draft, moment: datetime | None) -> None:
         """Refuses the post a 409 names unless it is the one to create: the service compares text,
-        images and channel, but neither the time nor the extras, and one shared channel is enough
+        media and channel, but neither the time nor the extras, and one shared channel is enough
         for it."""
         now = self._now()
         live = [t.channel for t in post.targets if t.status not in ("failed", "cancelled")]
@@ -483,7 +652,8 @@ class Publishing:
         if same_time and not missing and not differing:
             return
         sentences = [
-            f"The same text and images are already in the post {post.id}, {_state(post)}, so "
+            f"The same text and {'video' if has_video(post.media) else 'images'} are already in "
+            f"the post {post.id}, {_state(post)}, so "
             "nothing new was created."
         ]
         if missing:
@@ -529,8 +699,10 @@ class Publishing:
     ) -> list[Post]:
         """The posts once every channel has an outcome, or as they are when the time is up."""
         current = {post.id: post for post in posts}
+        # Meta takes minutes to process a video before it is out.
+        wait = VIDEO_WAIT_S if any(has_video(post.media) for post in posts) else WAIT_S
         try:
-            async with asyncio.timeout(min(WAIT_S, deadline - self._clock())):
+            async with asyncio.timeout(min(wait, deadline - self._clock())):
                 while pending := [post.id for post in current.values() if _in_progress(post)]:
                     await asyncio.sleep(PAUSE_S)
                     for post_id in pending:

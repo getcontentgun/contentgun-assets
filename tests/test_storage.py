@@ -3,7 +3,7 @@ import io
 import pytest
 from botocore.exceptions import EndpointConnectionError
 from botocore.response import StreamingBody
-from botocore.stub import Stubber
+from botocore.stub import ANY, Stubber
 
 from app.config import settings
 from app.storage import S3Storage, StorageError, StoredObject, storage_settings
@@ -97,6 +97,70 @@ def test_put_sends_type_and_metadata(s3):
         },
     )
     storage.put("outputs/acme/t/card.png", b"png", "image/png", {"expires-at": "1"})
+
+
+def body_of(data: bytes) -> StreamingBody:
+    return StreamingBody(io.BytesIO(data), len(data))
+
+
+def test_a_part_of_an_object_is_asked_for_by_its_bytes(s3):
+    storage, stubber = s3
+    stubber.add_response(
+        "get_object",
+        {"Body": body_of(b"2345"), "ContentLength": 4, "ContentType": "video/mp4"},
+        {"Bucket": BUCKET, "Key": "outputs/acme/t/video.mp4", "Range": "bytes=2-5"},
+    )
+    _, chunks = storage.open("outputs/acme/t/video.mp4", (2, 5))
+    assert b"".join(chunks) == b"2345"
+
+
+def test_an_object_is_rewritten_with_new_metadata_and_never_copied_onto_itself(s3, monkeypatch):
+    storage, stubber = s3
+    key, metadata = "posts/acme/t/video.mp4", {"expires-at": "9", "seconds": "42.5"}
+    data = bytes(range(256)) * 1000
+    monkeypatch.setattr("app.storage.SPOOL_BYTES", 100_000)
+    stubber.add_response(
+        "get_object",
+        {"Body": body_of(data), "ContentLength": len(data)},
+        {"Bucket": BUCKET, "Key": key},
+    )
+    stubber.add_response(
+        "put_object",
+        {},
+        {
+            "Bucket": BUCKET,
+            "Key": key,
+            "Body": ANY,
+            "ContentType": "video/mp4",
+            "Metadata": metadata,
+        },
+    )
+    written, put = [], storage.put
+
+    def recorded(key, file, content_type, metadata):
+        written.append(file.read())
+        put(key, file, content_type, metadata)
+
+    monkeypatch.setattr(storage, "put", recorded)
+    assert storage.rewrite(key, "video/mp4", metadata) is True
+    assert written == [data]
+
+
+def test_only_an_object_that_is_there_is_rewritten(s3):
+    storage, stubber = s3
+    stubber.add_client_error("get_object", service_error_code="NoSuchKey", http_status_code=404)
+    assert storage.rewrite("posts/acme/t/video.mp4", "video/mp4", {}) is False
+
+
+def test_a_body_that_breaks_off_is_not_written(s3, caplog):
+    storage, stubber = s3
+    stubber.add_response(
+        "get_object", {"Body": StreamingBody(io.BytesIO(b"half"), 8), "ContentLength": 8}
+    )
+    with pytest.raises(StorageError) as excinfo:
+        storage.rewrite("posts/acme/secret-token/video.mp4", "video/mp4", {})
+    assert "IncompleteReadError" in str(excinfo.value)
+    assert "secret-token" not in caplog.text
 
 
 COPY = {

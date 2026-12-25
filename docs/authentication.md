@@ -66,7 +66,7 @@ It is off while `KEEP_KEY` is empty. It must be at least 32 characters long, and
 With [storage](storage/README.md) three kinds of URL work without a key, because the URL is the
 permission:
 
-- **`PUT /u/<token>`** takes one upload. The token names the tenant, the upload and an expiry 15 minutes ahead, signed with a key derived from `S3_SECRET_KEY`; a changed or expired token is a `403`. See [Uploads](uploads.md).
+- **`PUT /u/<token>`** takes one upload, and **`GET /u/<token>`** shows a page that takes a video. The token names the tenant, the upload and an expiry 15 minutes ahead, or an hour for a video, signed with a key derived from `S3_SECRET_KEY`; a changed or expired token is a `403`. See [Uploads](uploads.md).
 - **`GET /o/…`** serves a stored result. Its path holds 192 random bits, so it cannot be guessed, and it answers until the result expires. See [`GET /o/…`](files.md).
 - **`GET /p/…`** serves the copy of a result that is kept for a post, until the time it is kept for. Its path is the one of the result, so whoever has the URL of the result can derive it. See [`POST /v1/files/keep`](keep.md).
 

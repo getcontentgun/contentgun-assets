@@ -98,6 +98,17 @@ class Upload:
 
 
 @dataclass(frozen=True)
+class VideoUpload:
+    """upload_url takes the video and is a page for a person as well; url is the address the
+    video has once it is there."""
+
+    upload_url: str
+    url: str
+    expires_at: str
+    max_bytes: int
+
+
+@dataclass(frozen=True)
 class TranscriptionUpload:
     id: str
     upload_url: str
@@ -108,7 +119,8 @@ class TranscriptionUpload:
 
 @dataclass(frozen=True)
 class Addition:
-    """What became of the first comment or the AI label, which follow a post that is out."""
+    """What became of the first comment, the AI label or the cover, which follow a post that is
+    out."""
 
     status: str
     error: str | None
@@ -123,6 +135,7 @@ class Target:
     error: str | None
     comment: Addition | None
     ai_label: Addition | None
+    cover: Addition | None
 
 
 @dataclass(frozen=True)
@@ -136,7 +149,17 @@ class Post:
     collaborators: tuple[str, ...]
     place_id: str
     ai_generated: bool
+    cover: str
     targets: tuple[Target, ...]
+
+
+@dataclass(frozen=True)
+class Insight:
+    """The numbers of a post on one channel, without those Meta does not give."""
+
+    channel: str
+    numbers: dict[str, int | float]
+    error: str | None
 
 
 def _json_object(response: httpx.Response) -> dict[str, Any] | None:
@@ -275,6 +298,14 @@ class AssetsClient(ServiceClient):
             raise self._failure(response)
         return Upload(**{name: body[name] for name in fields})
 
+    async def create_video_upload(self) -> VideoUpload:
+        response = await self._send("POST", "/v1/uploads", json={"kind": "video"})
+        body = _json_object(response) if response.status_code == 200 else None
+        fields = {"upload_url": str, "url": str, "expires_at": str, "max_bytes": int}
+        if body is None or not _typed(body, fields):
+            raise self._failure(response)
+        return VideoUpload(**{name: body[name] for name in fields})
+
     async def stored_file(self, url: str) -> bytes:
         """A stored result, fetched from the service itself rather than through the public
         address the URL names. It needs no key, so none is sent."""
@@ -361,6 +392,7 @@ def _post(body: Any) -> Post:
         collaborators=tuple(str(name) for name in body["collaborators"]),
         place_id=str(body["place_id"]),
         ai_generated=bool(body["ai_generated"]),
+        cover=str(body.get("cover") or ""),
         targets=tuple(
             Target(
                 channel=str(target["channel"]),
@@ -374,9 +406,22 @@ def _post(body: Any) -> Post:
                 error=target["error"],
                 comment=_addition(target["comment"]),
                 ai_label=_addition(target["ai_label"]),
+                cover=_addition(target.get("cover")),
             )
             for target in body["targets"]
         ),
+    )
+
+
+def _insight(target: Any) -> Insight:
+    return Insight(
+        channel=str(target["channel"]),
+        numbers={
+            name: value
+            for name, value in target.items()
+            if isinstance(value, int | float) and not isinstance(value, bool)
+        },
+        error=target.get("error"),
     )
 
 
@@ -415,6 +460,16 @@ class PublishClient(ServiceClient):
 
     async def cancel(self, post_id: str) -> Post:
         return self._one(await self._send("DELETE", f"/v1/posts/{post_id}"))
+
+    async def insights(self, post_id: str, timeout_s: float) -> list[Insight]:
+        """The numbers of a post, by the channels it is published on."""
+        path = f"/v1/posts/{post_id}/insights"
+        response = await self._send("GET", path, timeout_s=timeout_s)
+        body = _json_object(response) if response.status_code == 200 else None
+        try:
+            return [_insight(target) for target in body["insights"]["targets"]]
+        except (AttributeError, KeyError, TypeError):
+            raise self._failure(response) from None
 
     def _one(self, response: httpx.Response, status: int = 200) -> Post:
         body = _json_object(response) if response.status_code == status else None

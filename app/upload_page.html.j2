@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="{{ language }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ texts[state][0] }} · ContentGun</title>
+<style nonce="{{ nonce }}">
+:root { color-scheme: light dark; --text: #1e2a36; --muted: #5b6770; --line: #c9d1d8;
+  --accent: #a35f00; --on-accent: #ffffff; --background: #f6f4ef; --card: #ffffff;
+  --error: #b3261e; }
+@media (prefers-color-scheme: dark) {
+  :root { --text: #f3efe6; --muted: #a8b3bc; --line: #3a4652; --accent: #f2b33d;
+    --on-accent: #141c24; --background: #141c24; --card: #1e2a36; --error: #ff8a80; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+  padding: 24px 16px; background: var(--background); color: var(--text);
+  font: 17px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { width: 100%; max-width: 28rem; background: var(--card); border: 1px solid var(--line);
+  border-radius: 12px; padding: 28px 24px; }
+.brand { margin: 0 0 8px; font-weight: 700; color: var(--accent); }
+h1 { margin: 0 0 16px; font-size: 1.4rem; line-height: 1.25; }
+label { display: block; margin: 16px 0 6px; font-weight: 600; }
+input { width: 100%; font: inherit; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 8px; background: transparent; color: inherit; }
+button { margin-top: 16px; width: 100%; font: inherit; font-weight: 600; padding: 10px 16px;
+  border: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent);
+  cursor: pointer; }
+button:disabled { opacity: 0.6; cursor: default; }
+progress { display: block; width: 100%; height: 10px; margin-top: 16px;
+  accent-color: var(--accent); }
+.hint { color: var(--muted); font-size: 0.9rem; }
+.error { color: var(--error); font-weight: 600; }
+a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+<p class="brand">ContentGun</p>
+<h1>{{ texts[state][0] }}</h1>
+<p>{{ texts[state][1] }}</p>
+{% if state == "form" %}
+<form>
+<label for="file">{{ texts.label }}</label>
+<input id="file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" required>
+<p class="hint">{{ texts.limits }}</p>
+<button type="submit">{{ texts.send }}</button>
+<progress max="1" value="0" aria-label="{{ texts.send }}" hidden></progress>
+</form>
+<p id="note" role="status"></p>
+<noscript><p class="error">{{ texts.no_script }}</p></noscript>
+<script nonce="{{ nonce }}">
+const form = document.querySelector("form");
+const [input, button, bar] = form.querySelectorAll("input, button, progress");
+const note = document.querySelector("#note");
+let running = false;
+
+function tell(text, isError) {
+  note.textContent = text;
+  note.className = isError ? "error" : "";
+}
+
+function run(isRunning) {
+  running = input.disabled = button.disabled = isRunning;
+  bar.hidden = !isRunning;
+}
+
+function fail(text) {
+  run(false);
+  tell(text, true);
+}
+
+function finish(status, body) {
+  if ([201, 403, 409].includes(status)) {
+    running = false;
+    location.reload();
+  } else if ([400, 413].includes(status)) {
+    fail(JSON.parse(body).error);
+  } else {
+    fail({{ texts.failed | tojson }});
+  }
+}
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const file = input.files[0];
+  if (file.size > {{ max_bytes }}) {
+    fail({{ texts.refused.too_large | tojson }});
+    return;
+  }
+  run(true);
+  bar.value = 0;
+  tell({{ texts.sending | tojson }});
+  navigator.wakeLock?.request("screen").catch(() => {});
+  const request = new XMLHttpRequest();
+  request.open("PUT", location.pathname);
+  request.upload.addEventListener("progress", ({ loaded, total }) => {
+    bar.value = total ? loaded / total : 0;
+  });
+  request.upload.addEventListener("load", () => tell({{ texts.checking | tojson }}));
+  request.addEventListener("load", () => finish(request.status, request.responseText));
+  request.addEventListener("error", () => fail({{ texts.broken | tojson }}));
+  request.send(file);
+});
+
+addEventListener("beforeunload", (event) => {
+  if (running) event.preventDefault();
+});
+setTimeout(() => running || location.reload(), {{ seconds_left * 1000 }});
+</script>
+{% elif state == "done" %}
+<p>{{ texts.facts.format(length=length, width=video.width, height=video.height) }}
+<a href="{{ url }}">{{ texts.watch }}</a></p>
+<p class="hint">{{ texts.available.format(hours=hours) }}</p>
+{% endif %}
+</main>
+</body>
+</html>
