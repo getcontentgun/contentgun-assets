@@ -18,7 +18,9 @@ async def keep_file(
     files: Files | None = request.app.state.files
     if files is None:
         raise storage_missing("kept files")
-    kept = await files.keep_output(tenant.name, payload.url, payload.until)
+    kept = await files.keep_output(tenant.name, payload.url, payload.until, payload.jpeg)
     logger.info("File kept tenant=%s until=%s", tenant.name, timestamp(kept.expires_at))
     video = None if kept.video is None else VideoInfo(**vars(kept.video))
-    return KeptFileResponse(url=kept.url, expires_at=kept.expires_at, video=video)
+    return KeptFileResponse(
+        url=kept.url, jpeg_url=kept.jpeg_url, expires_at=kept.expires_at, video=video
+    )

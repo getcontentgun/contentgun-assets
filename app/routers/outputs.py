@@ -68,8 +68,8 @@ async def _serve(request: Request, files: Files, stored: StoredObject | None) ->
         "Cache-Control": f"public, max-age={files.seconds_left(stored)}, immutable",
         "X-Content-Type-Options": "nosniff",
     }
-    # The type follows the file name, never what the bucket says: only PNGs, PDFs and videos go
-    # out.
+    # The type follows the file name, never what the bucket says: only PNGs, JPEGs, PDFs and
+    # videos go out.
     media_type = files.output_type(file_name)
     if request.method == "HEAD":
         return Response(media_type=media_type, headers=headers)

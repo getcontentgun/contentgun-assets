@@ -1,7 +1,9 @@
 import base64
+from io import BytesIO
 from urllib.parse import urlsplit
 
 import pytest
+from PIL import Image
 
 from app import files as files_module
 from app.main import create_app
@@ -38,9 +40,11 @@ async def output(storage_app, storage) -> str:
     return (await storage_app.state.files.save_output(ACME, CARD, PNG, "image/png")).url
 
 
-async def keep(client, url: str, until: object, headers: dict[str, str] | None = None):
+async def keep(
+    client, url: str, until: object, headers: dict[str, str] | None = None, **fields: object
+):
     headers = keep_auth() if headers is None else headers
-    return await client.post(KEEP, headers=headers, json={"url": url, "until": until})
+    return await client.post(KEEP, headers=headers, json={"url": url, "until": until} | fields)
 
 
 async def test_a_kept_file_is_served_like_an_output_and_outlives_it(
@@ -68,6 +72,44 @@ async def test_a_kept_file_is_served_like_an_output_and_outlives_it(
 
     prolonged = await keep(storage_client, output, until + 20 * DAY)
     assert prolonged.json() == {"ok": True, "url": url, "expires_at": until + 20 * DAY}
+
+
+async def test_the_jpeg_of_a_kept_png_is_served_as_one(storage_client, output):
+    until = in_days(10)
+    response = await keep(storage_client, output, until, jpeg=True)
+    url = output.replace("/o/", "/p/")
+    jpeg_url = url.replace(".png", ".jpg")
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "ok": True,
+        "url": url,
+        "jpeg_url": jpeg_url,
+        "expires_at": until,
+    }
+
+    path = urlsplit(jpeg_url).path
+    served = await storage_client.get(path)
+    assert (served.status_code, served.headers["content-type"]) == (200, "image/jpeg")
+    assert Image.open(BytesIO(served.content)).format == "JPEG"
+    name = CARD.replace(".png", ".jpg")
+    assert served.headers["content-disposition"] == f'inline; filename="{name}"'
+    head = await storage_client.head(path)
+    assert (head.status_code, head.headers["content-type"]) == (200, "image/jpeg")
+    assert head.headers["content-length"] == str(len(served.content))
+    assert (await storage_client.get(path.replace("/p/", "/o/"))).status_code == 404
+
+
+async def test_a_refused_jpeg_does_not_read_like_a_version_without_them(
+    storage_app, storage_client
+):
+    # contentgun-publish takes a sentence that begins with "jpeg:" for such a version.
+    name = "document_4x5_abcdef12.pdf"
+    saved = await storage_app.state.files.save_output(ACME, name, b"%PDF", "application/pdf")
+    response = await keep(storage_client, saved.url, in_days(10), jpeg=True)
+    assert (response.status_code, response.json()["error"]) == (
+        400,
+        "Only a PNG can be kept as a JPEG as well.",
+    )
 
 
 async def test_only_a_kept_output_has_a_url_below_p(storage_client, output):
@@ -146,10 +188,11 @@ async def test_an_unknown_output_is_a_404_with_a_sentence(storage_client):
         ({"until": "1800000000"}, "until: Input should be a valid integer."),
         ({"until": True}, "until: Input should be a valid integer."),
         ({"until": None}, "until: Input should be a valid integer."),
+        ({"jpeg": 1}, "jpeg: Input should be a valid boolean."),
         ({"days": 3}, "days: Extra inputs are not permitted."),
         ({"url": "x" * 2049}, "url: String should have at most 2048 characters."),
     ],
-    ids=["text", "boolean", "null", "unknown key", "long url"],
+    ids=["text", "boolean", "null", "no boolean", "unknown key", "long url"],
 )
 async def test_the_body_is_checked(storage_client, output, changes, message):
     body = {"url": output, "until": in_days(10)} | changes

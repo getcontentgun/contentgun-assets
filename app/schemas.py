@@ -136,11 +136,13 @@ class KeepRequest(BaseModel):
 
     url: str = Field(max_length=MAX_URL_LENGTH)
     until: StrictInt
+    jpeg: StrictBool = False
 
 
 class KeptFileResponse(BaseModel):
     ok: bool = True
     url: str
+    jpeg_url: str | None = None
     expires_at: int
     video: VideoInfo | None = None
 

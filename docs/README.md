@@ -13,7 +13,7 @@ Base URL in development: `http://127.0.0.1:8010`
 | `PUT` | [`/u/<token>`](uploads.md#put-utoken) | the URL | Takes the upload (storage only) |
 | `GET` | [`/u/<token>`](uploads.md#get-utoken) | the URL | The page where a person uploads a video for a post (storage only) |
 | `GET` | [`/o/…`](files.md) | the URL | Serves a result stored with `"output": "url"`, or an uploaded video (storage only) |
-| `POST` | [`/v1/files/keep`](keep.md) | keep key | Keeps a stored result or a video for a post that goes out later (storage only) |
+| `POST` | [`/v1/files/keep`](keep.md) | keep key | Keeps a stored result or a video for a post that goes out later, a PNG also as a JPEG (storage only) |
 | `GET` | [`/p/…`](files.md) | the URL | Serves the copy of a result kept for a post (storage only) |
 | `POST` | [`/v1/admin/reload`](admin-reload.md) | internal key | Loads the tenants and their bundles again |
 | `GET` | [`/v1/debug`](debug-index.md) | no | Links every template, format and variant into the debug route (development only) |

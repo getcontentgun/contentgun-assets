@@ -14,6 +14,7 @@ from weakref import WeakValueDictionary
 
 from app.errors import ApiError
 from app.images import classify_upload
+from app.jpeg import as_jpeg
 from app.storage import Storage, StorageError, StoredObject, s3_storage, storage_settings
 from app.templating import NAME
 from app.video import Video
@@ -32,9 +33,18 @@ KIND = "kind"
 UPLOAD_URL_SECONDS = 15 * 60
 VIDEO_URL_SECONDS = 60 * 60
 OUTPUT_TOKEN = re.compile(r"[A-Za-z0-9_-]{32}")
+PNG_SUFFIX = ".png"
+JPEG_SUFFIX = ".jpg"
 VIDEO_SUFFIX = ".mp4"
-OUTPUT_TYPES = {".png": "image/png", ".pdf": "application/pdf", VIDEO_SUFFIX: "video/mp4"}
+OUTPUT_TYPES = {
+    PNG_SUFFIX: "image/png",
+    JPEG_SUFFIX: "image/jpeg",
+    ".pdf": "application/pdf",
+    VIDEO_SUFFIX: "video/mp4",
+}
 OUTPUT_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,99}\.(?:png|pdf|mp4)")
+# A JPEG is never an output, only a second copy of a PNG that is kept for a post.
+KEPT_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,99}\.(?:png|jpg|pdf|mp4)")
 UPLOAD_ID = re.compile(r"up_[A-Za-z0-9_-]{24}")
 VIDEO_ID = re.compile(r"vd_[A-Za-z0-9_-]{32}")
 SIGNATURE = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -98,6 +108,7 @@ class KeptOutput:
     url: str
     expires_at: int
     video: Video | None
+    jpeg_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -172,18 +183,16 @@ class Files:
         return SavedOutput(url=url, expires_at=expires, size=len(data))
 
     async def find_output(self, tenant: str, token: str, file_name: str) -> StoredObject | None:
-        return await self._find(OUTPUTS, tenant, token, file_name)
+        return await self._find(OUTPUTS, OUTPUT_NAME, tenant, token, file_name)
 
     async def find_kept(self, tenant: str, token: str, file_name: str) -> StoredObject | None:
-        return await self._find(POSTS, tenant, token, file_name)
+        return await self._find(POSTS, KEPT_NAME, tenant, token, file_name)
 
     async def _find(
-        self, prefix: str, tenant: str, token: str, file_name: str
+        self, prefix: str, names: re.Pattern[str], tenant: str, token: str, file_name: str
     ) -> StoredObject | None:
         if not (
-            NAME.fullmatch(tenant)
-            and OUTPUT_TOKEN.fullmatch(token)
-            and OUTPUT_NAME.fullmatch(file_name)
+            NAME.fullmatch(tenant) and OUTPUT_TOKEN.fullmatch(token) and names.fullmatch(file_name)
         ):
             return None
         stored = await _run(self.storage.head, f"{prefix}/{tenant}/{token}/{file_name}")
@@ -197,14 +206,20 @@ class Files:
         opened = await _run(self.storage.open, stored.key, span)
         return None if opened is None else opened[1]
 
-    async def keep_output(self, tenant: str, url: str, until: int) -> KeptOutput:
+    async def keep_output(
+        self, tenant: str, url: str, until: int, jpeg: bool = False
+    ) -> KeptOutput:
         """Keeps the output behind a URL until a time, as a copy whose key follows from that URL.
         Asking again therefore finds the copy even when the output is gone, and prolongs it. An
-        earlier time never shortens it, since two posts may use one output."""
+        earlier time never shortens it, since two posts may use one output. With jpeg, a PNG is
+        kept as a JPEG as well, for as long as its copy."""
         path = url.removeprefix(f"{self._public_url}/o/{tenant}/")
         token, _, file_name = path.partition("/")
         if path == url or not (OUTPUT_TOKEN.fullmatch(token) and OUTPUT_NAME.fullmatch(file_name)):
             raise ApiError(400, f"The URL is no output of tenant {tenant!r}.")
+        # contentgun-publish takes an error that begins with "jpeg:" for a version without JPEGs.
+        if jpeg and not file_name.endswith(PNG_SUFFIX):
+            raise ApiError(400, "Only a PNG can be kept as a JPEG as well.")
         if until <= now():
             raise ApiError(400, "until must be in the future.")
         if until > now() + MAX_KEEP_DAYS * 86_400:
@@ -214,17 +229,21 @@ class Files:
         # Two calls at once would both find no copy yet, and the later write would win, even with
         # the earlier time. The variable keeps the lock alive, which the dictionary holds weakly.
         lock = self._keeping.setdefault(kept_url, asyncio.Lock())
+        jpeg_url = kept_url.removesuffix(PNG_SUFFIX) + JPEG_SUFFIX if jpeg else None
         async with lock:
-            kept = await self.find_kept(tenant, token, file_name)
-            if kept is not None and int(kept.metadata[EXPIRES]) >= until:
-                return KeptOutput(kept_url, int(kept.metadata[EXPIRES]), _video_of(kept))
-            # The bucket copies an output by itself, a copy is prolonged through this service.
-            source = await self.find_output(tenant, token, file_name) or kept
-            if source is None or not await self._write_kept(
-                source, tenant, token, file_name, until
-            ):
-                raise self._nothing_to_keep(file_name)
-        return KeptOutput(kept_url, until, _video_of(source))
+            stored = await self.find_kept(tenant, token, file_name)
+            if stored is not None and int(stored.metadata[EXPIRES]) >= until:
+                until = int(stored.metadata[EXPIRES])
+            else:
+                # The bucket copies an output by itself, a copy is prolonged through this service.
+                stored = await self.find_output(tenant, token, file_name) or stored
+                if stored is None or not await self._write_kept(
+                    stored, tenant, token, file_name, until
+                ):
+                    raise self._nothing_to_keep(file_name)
+            if jpeg:
+                await self._keep_jpeg(tenant, token, file_name, until)
+        return KeptOutput(kept_url, until, _video_of(stored), jpeg_url)
 
     async def _write_kept(
         self, source: StoredObject, tenant: str, token: str, file_name: str, until: int
@@ -236,6 +255,22 @@ class Files:
         if source.key == target:
             return await _run(self.storage.rewrite, target, content_type, metadata)
         return await _run(self.storage.copy, source.key, target, content_type, metadata)
+
+    async def _keep_jpeg(self, tenant: str, token: str, file_name: str, until: int) -> None:
+        """Makes the JPEG of a kept PNG, or makes it anew when it would expire before the PNG."""
+        jpeg_name = file_name.removesuffix(PNG_SUFFIX) + JPEG_SUFFIX
+        stored = await self.find_kept(tenant, token, jpeg_name)
+        if stored is not None and int(stored.metadata[EXPIRES]) >= until:
+            return
+        folder = f"{POSTS}/{tenant}/{token}"
+        png = await _run(self.storage.get, f"{folder}/{file_name}")
+        if png is None:
+            raise self._nothing_to_keep(file_name)
+        data = await asyncio.to_thread(as_jpeg, png)
+        metadata = {EXPIRES: str(until)}
+        await _run(
+            self.storage.put, f"{folder}/{jpeg_name}", data, OUTPUT_TYPES[JPEG_SUFFIX], metadata
+        )
 
     def _nothing_to_keep(self, file_name: str) -> ApiError:
         if file_name.endswith(VIDEO_SUFFIX):

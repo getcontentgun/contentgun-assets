@@ -2,13 +2,16 @@ import asyncio
 import base64
 import re
 from dataclasses import replace
+from io import BytesIO
 
 import pytest
+from PIL import Image
 
 from app import files as files_module
 from app.config import settings
 from app.errors import ApiError
 from app.files import EXPIRES, KIND, MAX_KEEP_DAYS, POSTS_DAYS, Files
+from app.storage import StorageError
 from tests.conftest import FILES_SECRET, FILES_URL, SQUARE_SVG, image_base64
 from tests.memory_storage import MemoryStorage
 
@@ -157,6 +160,87 @@ async def test_of_several_calls_at_once_the_latest_time_holds(files, storage, ou
     assert stored.metadata == {EXPIRES: str(NOW + 30 * DAY)}
 
 
+async def test_a_png_is_kept_as_a_jpeg_as_well(files, storage, output):
+    kept = await files.keep_output("acme", output, NOW + 10 * DAY, jpeg=True)
+    assert kept.jpeg_url == output.replace("/o/", "/p/").replace(".png", ".jpg")
+    data, stored = storage.objects[key_of(kept.jpeg_url)]
+    assert Image.open(BytesIO(data)).format == "JPEG"
+    assert (stored.content_type, stored.metadata) == ("image/jpeg", {EXPIRES: str(NOW + 10 * DAY)})
+    assert storage.objects[key_of(kept.url)][1].metadata == stored.metadata
+
+
+async def test_a_png_that_is_kept_already_gets_a_jpeg_for_as_long(files, storage, output):
+    before = await files.keep_output("acme", output, NOW + 30 * DAY)
+    assert before.jpeg_url is None
+    del storage.objects[key_of(output)]
+    kept = await files.keep_output("acme", output, NOW + 10 * DAY, jpeg=True)
+    assert (kept.url, kept.expires_at) == (before.url, NOW + 30 * DAY)
+    for url in (kept.url, kept.jpeg_url):
+        assert storage.objects[key_of(url)][1].metadata == {EXPIRES: str(NOW + 30 * DAY)}
+
+
+async def test_both_copies_are_prolonged_after_the_output_is_gone(files, storage, clock, output):
+    kept = await files.keep_output("acme", output, NOW + 10 * DAY, jpeg=True)
+    del storage.objects[key_of(output)]
+    clock["now"] = NOW + 9 * DAY
+    again = await files.keep_output("acme", output, NOW + 30 * DAY, jpeg=True)
+    assert again == replace(kept, expires_at=NOW + 30 * DAY)
+    for url in (again.url, again.jpeg_url):
+        path = url.removeprefix(f"{FILES_URL}/p/").split("/")
+        clock["now"] = NOW + 30 * DAY - 1
+        assert await files.find_kept(*path) is not None
+        clock["now"] = NOW + 30 * DAY
+        assert await files.find_kept(*path) is None
+
+
+async def test_a_jpeg_is_only_made_again_when_it_is_asked_for_longer(files, storage, output):
+    kept = await files.keep_output("acme", output, NOW + 10 * DAY, jpeg=True)
+    before = storage.objects[key_of(kept.jpeg_url)][1]
+    assert await files.keep_output("acme", output, NOW + 5 * DAY, jpeg=True) == kept
+    await files.keep_output("acme", output, NOW + 20 * DAY)
+    assert storage.objects[key_of(kept.jpeg_url)][1] is before
+
+
+async def test_of_several_calls_at_once_the_latest_time_holds_for_both(files, storage, output):
+    kept = await asyncio.gather(
+        *(files.keep_output("acme", output, NOW + days * DAY, jpeg=True) for days in (10, 30, 20))
+    )
+    for url in (kept[0].url, kept[0].jpeg_url):
+        assert storage.objects[key_of(url)][1].metadata == {EXPIRES: str(NOW + 30 * DAY)}
+
+
+async def test_a_jpeg_that_could_not_be_stored_comes_with_the_next_call(
+    files, storage, output, monkeypatch
+):
+    put = storage.put
+
+    def without_jpegs(key, *rest):
+        if key.endswith(".jpg"):
+            raise StorageError("The bucket is full")
+        put(key, *rest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "put", without_jpegs)
+        with pytest.raises(ApiError) as excinfo:
+            await files.keep_output("acme", output, NOW + 10 * DAY, jpeg=True)
+    assert excinfo.value.status_code == 503
+    del storage.objects[key_of(output)]
+    kept = await files.keep_output("acme", output, NOW + 10 * DAY, jpeg=True)
+    assert storage.objects[key_of(kept.jpeg_url)][1].metadata == {EXPIRES: str(NOW + 10 * DAY)}
+
+
+@pytest.mark.parametrize("name", ["document_4x5_abcdef12.pdf", "video_abcdef12.mp4"])
+async def test_only_a_png_can_be_kept_as_a_jpeg(files, storage, name):
+    saved = await files.save_output("acme", name, b"...", Files.output_type(name))
+    with pytest.raises(ApiError) as excinfo:
+        await files.keep_output("acme", saved.url, NOW + 10 * DAY, jpeg=True)
+    assert (excinfo.value.status_code, excinfo.value.message) == (
+        400,
+        "Only a PNG can be kept as a JPEG as well.",
+    )
+    assert list(storage.objects) == [key_of(saved.url)]
+
+
 async def test_an_expired_copy_is_made_again_while_the_output_lasts(files, clock, output):
     await files.keep_output("acme", output, NOW + 3600)
     clock["now"] = NOW + 7200
@@ -186,6 +270,7 @@ async def test_an_expired_output_cannot_be_kept(files, clock, output):
         f"{FILES_URL}/o/acme/{'a' * 32}/x/{CARD}",
         f"{FILES_URL}/o/acme/../studio/{'a' * 32}/{CARD}",
         f"{FILES_URL}/o/acme/{'a' * 32}/page.html",
+        f"{FILES_URL}/o/acme/{'a' * 32}/{CARD.replace('.png', '.jpg')}",
         f"{FILES_URL}/o/acme/",
         "",
     ],
@@ -198,6 +283,7 @@ async def test_an_expired_output_cannot_be_kept(files, clock, output):
         "deeper",
         "parent",
         "other type",
+        "jpeg",
         "no file",
         "empty",
     ],

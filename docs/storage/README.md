@@ -38,7 +38,7 @@ boto3.
 
 ```
 outputs/<tenant>/<random>/<file name>   results of "output": "url", and videos for posts
-posts/<tenant>/<random>/<file name>     copies of both, kept for a post
+posts/<tenant>/<random>/<file name>     copies of both, kept for a post, a PNG also as a JPEG
 uploads/<tenant>/<upload id>            uploads, an image or an icon
 templates/<tenant>/<bundle>/…           the bundles of the tenants
 ```

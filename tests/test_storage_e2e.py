@@ -4,10 +4,12 @@ from urllib.parse import urlsplit
 
 import pytest
 import pytest_asyncio
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 from pypdf import PdfReader
 
+from app import files as files_module
 from app.main import create_app
+from app.tenants import SHORT_FORM_TENANT
 from tests.conftest import (
     AUTH,
     CARD,
@@ -15,9 +17,12 @@ from tests.conftest import (
     CLOSING,
     COVER,
     FILES_URL,
+    KEEP_KEY,
+    bearer,
     files_of,
     image_base64,
     running,
+    tenants_for,
 )
 from tests.memory_storage import MemoryStorage
 
@@ -26,7 +31,7 @@ pytestmark = [pytest.mark.requires_chromium, pytest.mark.asyncio(loop_scope="mod
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def live(tmp_path_factory):
-    app = create_app(files=files_of(MemoryStorage()))
+    app = create_app(tenants_for(keep_key=KEEP_KEY), files=files_of(MemoryStorage()))
     async with running(app) as client:
         yield client
 
@@ -50,6 +55,28 @@ async def test_a_card_rendered_as_url_is_served_from_it(live):
     assert served.headers["content-type"] == "image/png"
     assert len(served.content) == body["bytes"]
     assert Image.open(BytesIO(served.content)).size == (1080, 1350)
+
+
+async def test_a_rendered_card_is_kept_as_a_jpeg_that_looks_the_same(live):
+    card = {"template": CARD, "headline": "Hallo", "output": "url"}
+    rendered = await live.post("/v1/render", headers=AUTH, json=card)
+    kept = await live.post(
+        "/v1/files/keep",
+        headers=bearer(KEEP_KEY) | {"X-Contentgun-Tenant": SHORT_FORM_TENANT},
+        json={
+            "url": rendered.json()["url"],
+            "until": int(files_module.now()) + 7 * 86_400,
+            "jpeg": True,
+        },
+    )
+    assert kept.status_code == 200, kept.text
+    png, jpeg = [
+        Image.open(BytesIO((await live.get(path_of(kept.json()[name]))).content))
+        for name in ("url", "jpeg_url")
+    ]
+    assert (jpeg.format, jpeg.size) == ("JPEG", png.size)
+    difference = ImageStat.Stat(ImageChops.difference(png.convert("RGB"), jpeg))
+    assert max(difference.mean) < 1
 
 
 async def test_an_uploaded_image_lands_in_the_card(live):
