@@ -140,6 +140,9 @@ class Target:
 
 @dataclass(frozen=True)
 class Post:
+    """tiktok and youtube are the settings of a post for these channels, None where it does not
+    go."""
+
     id: str
     text: str
     publish_at: datetime
@@ -150,12 +153,14 @@ class Post:
     place_id: str
     ai_generated: bool
     cover: str
+    tiktok: dict[str, Any] | None
+    youtube: dict[str, Any] | None
     targets: tuple[Target, ...]
 
 
 @dataclass(frozen=True)
 class Insight:
-    """The numbers of a post on one channel, without those Meta does not give."""
+    """The numbers of a post on one channel, without those the platform does not give."""
 
     channel: str
     numbers: dict[str, int | float]
@@ -377,6 +382,10 @@ def _addition(body: Any) -> Addition | None:
     return None if body is None else Addition(status=str(body["status"]), error=body["error"])
 
 
+def _settings(body: Any) -> dict[str, Any] | None:
+    return None if body is None else dict(body)
+
+
 def _post(body: Any) -> Post:
     """A post as contentgun-publish describes it. Raises KeyError, TypeError or ValueError for
     anything else, a malformed id included: ids go into paths and log lines."""
@@ -393,6 +402,8 @@ def _post(body: Any) -> Post:
         place_id=str(body["place_id"]),
         ai_generated=bool(body["ai_generated"]),
         cover=str(body.get("cover") or ""),
+        tiktok=_settings(body.get("tiktok")),
+        youtube=_settings(body.get("youtube")),
         targets=tuple(
             Target(
                 channel=str(target["channel"]),

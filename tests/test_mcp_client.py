@@ -341,17 +341,31 @@ async def test_numbers_without_their_channels_are_unexpected(answer):
         await client.insights("po_1", 5.0)
 
 
-async def test_a_post_is_read_with_its_cover_and_without_one():
-    async def read(post, target):
-        body = POST | post | {"targets": [TARGET | target]}
-        answer = httpx.Response(200, json={"ok": True, "post": body})
-        return await publish_client(answer).post(POST["id"])
+async def read_post(post, target):
+    body = POST | post | {"targets": [TARGET | target]}
+    answer = httpx.Response(200, json={"ok": True, "post": body})
+    return await publish_client(answer).post(POST["id"])
 
-    for post in (await read({}, {}), await read({"cover": ""}, {"cover": None})):
+
+async def test_a_post_is_read_with_its_cover_and_without_one():
+    for post in (await read_post({}, {}), await read_post({"cover": ""}, {"cover": None})):
         assert (post.cover, post.targets[0].cover) == ("", None)
     cover = "https://files.test/p/default/token/card.png"
-    post = await read({"cover": cover}, {"cover": {"status": "failed", "error": "No."}})
+    post = await read_post({"cover": cover}, {"cover": {"status": "failed", "error": "No."}})
     assert (post.cover, post.targets[0].cover) == (cover, Addition("failed", "No."))
+
+
+async def test_a_post_is_read_with_the_settings_of_its_channels_and_without_them():
+    for post in (await read_post({}, {}), await read_post({"tiktok": None, "youtube": None}, {})):
+        assert (post.tiktok, post.youtube) == (None, None)
+    youtube = {"title": "Ein Titel", "privacy": "unlisted", "made_for_kids": False}
+    post = await read_post({"tiktok": None, "youtube": youtube}, {"channel": "youtube"})
+    assert (post.tiktok, post.youtube) == (None, youtube)
+
+
+async def test_settings_that_are_no_object_are_unexpected():
+    with pytest.raises(AssetsApiError, match="Unexpected response"):
+        await read_post({"tiktok": "public"}, {"channel": "tiktok"})
 
 
 async def test_the_guide_returns_its_bundles_and_templates():

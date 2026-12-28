@@ -38,12 +38,12 @@ The page and the mail are in German for a browser that prefers German, otherwise
 | `create_upload` | A URL that takes one file, and the `curl -T` command that sends it |
 | `whoami` | The signed-in address, its tenant, and until when the sign-in lasts |
 | `transcribe_audio` | Only with `TRANSCRIBE_BASE_URL`: a URL of `contentgun-transcribe` for one recording, the command that uploads it and the command that fetches the transcript, see [Transcription](#transcription) |
-| `list_channels` | Only with `PUBLISH_BASE_URL`, like the seven below, see [Publishing](#publishing): the connected Instagram account and Facebook page, and the current time in Berlin |
+| `list_channels` | Only with `PUBLISH_BASE_URL`, like the seven below, see [Publishing](#publishing): the connected accounts on Instagram, Facebook, TikTok, YouTube and LinkedIn, and the current time in Berlin |
 | `create_video_upload` | A link where the user uploads a video for a post, and the URL the video will have |
-| `publish_now` | Publishes rendered images or an uploaded video at once, waits for the outcome and answers with the status and the link of every channel |
+| `publish_now` | Publishes rendered images, an uploaded video or the PDF of a carousel at once, waits for the outcome and answers with the status and the link of every channel |
 | `schedule_post` | Plans a post for a time, which is required |
 | `list_posts` | The planned and published posts, from today on, or one post in full |
-| `update_post` | Changes a planned post: its time, text, channels, images, cover, alt texts, first comment and the rest |
+| `update_post` | Changes a planned post: its time, text, channels, images or PDF, cover, alt texts, first comment and the rest |
 | `cancel_post` | Calls a planned post off |
 | `get_insights` | How posts did: views, reach, likes, comments, shares and saves per channel, for one post or a period |
 
@@ -134,59 +134,105 @@ also how to take it away again.
 ### Publishing
 
 With `PUBLISH_BASE_URL` set, the server registers eight tools after all others and names them in its
-instructions. They ask `contentgun-publish` with `PUBLISH_INTERNAL_KEY`, or `INTERNAL_KEY` when that
-is empty, and the tenant in `X-Contentgun-Tenant`; `create_video_upload` alone asks the asset
-service, which takes the video:
+instructions. They publish to Instagram, Facebook, TikTok, YouTube and LinkedIn through
+`contentgun-publish`, which has to be version 0.4.0 or later, with `PUBLISH_INTERNAL_KEY`, or
+`INTERNAL_KEY` when that is empty, and the tenant in `X-Contentgun-Tenant`. `create_video_upload`
+alone asks the asset service, which takes the video:
 
 | Tool | Request | Parameters |
 |---|---|---|
 | `list_channels` | `GET /v1/channels` | none |
 | `create_video_upload` | `POST /v1/uploads` of the asset service | none |
-| `publish_now` | `POST /v1/posts` without `publish_at`, then `GET /v1/posts/<id>` | `images` or `video`, `instagram_text`, `facebook_text`, `cover`, `alt_texts`, `first_comment`, `collaborators`, `place_id`, `ai_generated` |
+| `publish_now` | `POST /v1/posts` without `publish_at`, then `GET /v1/posts/<id>` | `images`, `video` or `pdf`, the texts from `instagram_text` to `linkedin_text`, `cover`, `alt_texts`, `first_comment`, `collaborators`, `place_id`, `ai_generated`, `tiktok`, `youtube` |
 | `schedule_post` | `POST /v1/posts` | the same, and `publish_at`, which is required |
 | `list_posts` | `GET /v1/posts`, with `post_id` `GET /v1/posts/<id>` | `from_day`, `to_day`, `status`, `post_id` |
-| `update_post` | `PATCH /v1/posts/<id>` | `post_id`, `publish_at`, `text`, `channels`, `images` and the six from `cover` to `ai_generated` |
+| `update_post` | `PATCH /v1/posts/<id>` | `post_id`, `publish_at`, `text`, `channels`, `images`, `pdf` and the eight from `cover` to `youtube` |
 | `cancel_post` | `DELETE /v1/posts/<id>` | `post_id` |
 | `get_insights` | `GET /v1/posts`, then `GET /v1/posts/<id>/insights` for each | `from_day`, `to_day`, `post_id` |
 
-**Texts.** The service knows one text per post. `instagram_text` and `facebook_text` with the same
-text make one post for both channels, different texts make two posts at the same time, each with an
-id of its own. The texts, the images and the connected accounts are checked before the first of the
-two is created. When the second fails all the same, the error names the first one with its status.
+**Texts.** Every channel has a parameter for its text: `instagram_text`, `facebook_text`,
+`tiktok_text`, `youtube_text` and `linkedin_text`. A post goes only to the channels that get one,
+and only these have to be connected. The service knows one text per post, so channels with the same
+text share a post, and different texts make several posts at the same time, each with an id of its
+own. What can be checked is checked for all of them before the first is created. When a later one
+fails all the same, the error names the posts that exist with their status, the one that failed and
+those that were not tried.
+
+**What every channel takes.** The tools know these rules of the service and refuse the rest before
+anything is created:
+
+| | Instagram | Facebook | TikTok | YouTube | LinkedIn |
+|---|---|---|---|---|---|
+| `images` | 1 to 20 | 1 to 20 | 1 to 20 | no | one |
+| `video` | a reel | a reel | yes | yes | yes |
+| `pdf` | no | no | no | no | alone |
+| Length of the text | 2200 | 20,000 | 2200, with images 4000 | 5000 bytes, without `<` and `>` | 3000 |
+| `first_comment` | up to 2200 | up to 8000 | no | up to 8000 | up to 1250 |
+| `alt_texts` | yes | yes | no | no | yes |
+| `ai_generated` | yes | yes | yes | yes | no |
+| `place_id` | yes | yes | no | no | no |
+| `collaborators` | yes | no | no | no | no |
+
+TikTok and LinkedIn count most emojis as two characters. A channel that does not have a field gets
+the post without it. A field that reaches no channel of the call is an error, with one exception:
+Claude passes `alt_texts` with every image, so for TikTok alone they are left out.
 
 **Images.** Only the URLs of PNGs that `render_card` and `render_carousel` returned for the same
 tenant, within 24 hours after rendering, 1 to 20 of them. A created post keeps copies of its own.
 
-**Videos.** A post shows either images or one video, which becomes a reel. claude.ai takes no
-videos as attachments, so `create_video_upload` returns a link, `upload_page`, that Claude shows
-the user. The page behind it takes one MP4 or MOV within an hour and refuses what does not fit, see
-[A video for a post](../uploads.md#a-video-for-a-post). `video_url` is known from the start, and
-Claude passes it as `video` once the user says that the video is uploaded, within 24 hours. A video
-that Claude made itself in its code execution environment goes there with the returned `command`
-instead.
+**A carousel on LinkedIn.** LinkedIn has no carousel of images, but it shows a PDF as one. `pdf`
+takes the URL of the PDF that `render_carousel` returns with its own `pdf`, and the first line of
+the text becomes its title. A post shows one kind of media, so a carousel for Instagram and LinkedIn
+is two calls with the same time, one with the images and one with the PDF. The descriptions tell
+Claude to check first that both accounts are connected, and to show the user both posts before the
+first call.
 
-Upright in 9:16 is best for both channels. Facebook takes only videos from 9:16 to 16:9, at least
-540 pixels on the shorter side and at most 90 seconds long, and `contentgun-publish` refuses any
-other when the post is created. The descriptions tell Claude to say so together with the link, and
-to offer a post on Instagram alone when Facebook refuses. With two texts, the post for Facebook is
-therefore created first when it shows a video: refused, it leaves nothing behind. The video of a
-planned post cannot be changed, only its cover. Meta gets the video when the post is due and works
-on it first, so a planned reel is out some minutes after its time.
+**Videos.** claude.ai takes no videos as attachments, so `create_video_upload` returns a link,
+`upload_page`, that Claude shows the user. The page behind it takes one MP4 or MOV within an hour
+and refuses what does not fit, see [A video for a post](../uploads.md#a-video-for-a-post).
+`video_url` is known from the start, and Claude passes it as `video` once the user says that the
+video is uploaded, within 24 hours. A video that Claude made itself in its code execution
+environment goes there with the returned `command` instead.
 
-**What a post can have besides.** All six are optional, and only those that are set reach the
-service:
+Upright in 9:16 is best. Three channels take less than the page does, and `contentgun-publish`
+refuses the rest when the post is created:
+
+| Channel | Format | Length | Shorter side |
+|---|---|---|---|
+| Facebook | 9:16 to 16:9 | up to 90 seconds | at least 540 pixels |
+| TikTok | | up to 10 minutes | at least 360 pixels |
+| LinkedIn | 1:2.4 to 2.4:1 | | |
+
+The descriptions tell Claude to name the limits of Facebook and TikTok together with the link, and
+to offer the other channels when one refuses. The tools do not know the length and the size of a
+video, so with several texts the posts for Facebook, TikTok and LinkedIn are created first, in this
+order: refused, the first leaves nothing behind. The platforms get the video when the post is due
+and work on it first, so a planned video is out some minutes after its time.
+
+**What a post can have besides.** All eight are optional. Only those that are set reach the service,
+`tiktok` and `youtube` always with all their settings:
 
 | Parameter | Meaning |
 |---|---|
-| `cover` | For a video only: the URL of a PNG from `render_card`, best in 9:16, which stands for the video before it plays. Without one, Meta takes a frame of the video |
+| `cover` | For a video only: the URL of a PNG from `render_card`, best in 9:16, which stands for the video before it plays. Without one, the platform takes a frame of the video |
 | `alt_texts` | For images only: one text per image, up to 1000 characters, empty for an image without one. Claude knows the cards and always writes them itself |
-| `first_comment` | A comment of the account under the post on every channel, up to 8000 characters and with Instagram 2200. Different comments per channel take two calls with one text each |
-| `collaborators` | Up to 3 user names, on Instagram only. Of two posts with different texts, only the one for Instagram gets them |
+| `first_comment` | A comment of the account under the post. YouTube takes none on a video that is private or made for kids. Different comments per channel take one call for each |
+| `collaborators` | Up to 3 user names, on Instagram only |
 | `place_id` | The number of a Facebook page with an address. The user has to name it |
 | `ai_generated` | Labels the post as made with AI, when the user wants that |
+| `tiktok` | `privacy` (`public`, `friends`, `followers` or `private`; a video is always `public`), `comments`, `duet` and `stitch`, which are on, `own_brand` and `paid_partnership`, which mark advertising, and `cover_at`, the second of the video that becomes the cover |
+| `youtube` | `title`, in place of the first line of the text, up to 100 characters, `privacy` (`public`, `unlisted` or `private`) and `made_for_kids` |
 
-`update_post` takes a field away with an empty value: `[]`, `""` or `false`. A post that is moved to
-Facebook alone loses its collaborators, because the service refuses them there.
+Whether a post is advertising is up to the user: the descriptions forbid Claude to set `own_brand`
+or `paid_partnership` on its own. On LinkedIn a post goes to the profile of the person who connected
+it, for everyone to see, not to the page of a company.
+
+**Changes.** `update_post` takes a field away with an empty value: `[]`, `""` or `false`. Of
+`tiktok` and `youtube`, it changes only what it gets: the service would replace all settings, so the
+tool sends the others along. When the channels change, the same request empties what none of them
+takes any more, such as the collaborators of a post that leaves Instagram, because the service
+refuses it there. Images can be replaced by images and a PDF by a PDF. The video of a planned post
+cannot be changed, only its cover.
 
 **Times.** Every time that goes in or out is one of Europe/Berlin, and the answers name the weekday.
 A time without an offset is the local time there, so nobody has to know whether it is summer or
@@ -196,52 +242,60 @@ Claude needs for "in 15 minutes".
 **Nothing public by accident.** The service publishes at once when a post has no `publish_at`, or
 one of now or up to a minute ago. So `schedule_post` requires the time, and both it and
 `update_post` refuse one that is less than two minutes ahead. `publish_now` cannot be undone: its
-description asks for the user's agreement to the final texts, images and accounts, and to the cover,
-the first comment, the collaborators and the place, which are public as well. An uploaded video is
-no agreement. The tool carries the hint `destructiveHint`, as `update_post` and `cancel_post` do.
+description asks for the user's agreement to the final texts, to what the post shows and to the
+accounts, and to the cover, the first comment, the collaborators, the place, the title on YouTube
+and who can see the post. An uploaded video is no agreement. The tool carries the hint
+`destructiveHint`, as `update_post` and `cancel_post` do.
 
 **No post twice.** When no clear answer comes back, the post may exist all the same. The error then
 tells Claude to repeat exactly the same call within 10 minutes: the service answers `409` with the
-id of the post it has, and the tool returns that post. The service compares the text, the images or
-the video, and the channels, but neither the time nor the six fields above. For a post that exists
-for another time, lacks one of the channels or has another comment, for example, the tool says so
-and creates nothing. It points to `update_post` as long as the post is planned.
+id of the post it has, and the tool returns that post. The service compares the text, the images,
+the video or the PDF, and the channels, but neither the time nor the eight fields above. For a post
+that exists for another time, lacks one of the channels or has another comment, for example, the
+tool says so and creates nothing. It points to `update_post` as long as the post is planned.
 
 **What Instagram refuses.** The service leaves the format of the images, the 30 hashtags and the 20
-mentions to Instagram, which refuses a post only when it is due. The tools count both, and the 2200
-characters, and recognize a 9:16 by its file name, before anything is created or changed. They also
-check the number of alt texts, the length of the comment and collaborators without Instagram, which
-the service itself refuses: of two posts, the first would exist by then.
+mentions to Instagram, which refuses a post only when it is due. The tools count both and recognize
+a 9:16 by its file name before anything is created or changed.
 
 **Outcomes.** Every channel has a status of its own. `notes` in an answer says what to do when one
-is still in progress, `failed` or `unknown`: look again, create the post again for that channel only,
-or let the user look at the account first.
+is still in progress, `failed` or `unknown`: look again, create the post again for that channel
+only, or let the user look at the account first.
 
-The first comment, and on Facebook the AI label of images and the cover of a video, follow once the
-post is out, so each has a status of its own as well, in `comment`, `ai_label` and `cover` of the
-channel. `publish_now` waits for them, too. When one of them fails, the post is out all the same:
-`notes` asks to add the missing part by hand and never to create the post again.
+The first comment, the cover of a video on Facebook and YouTube and the AI label of images on
+Facebook follow once the post is out, so each has a status of its own as well, in `comment`, `cover`
+and `ai_label` of the channel. `publish_now` waits for them, too. When one of them fails, the post
+is out all the same: `notes` asks to add the missing part by hand and never to create the post
+again.
+
+TikTok can report a post as `published` before it tells the link, which takes some minutes, and it
+tells only that of a public post. `notes` says so, and `get_insights` with the `post_id` brings the
+link along.
 
 **Time limits.** Creating or changing a post may take 120 seconds, because the service has every
 image or the video kept first. `publish_now` then looks every three seconds for up to 60 seconds,
-and with a video for up to 150, because Meta takes minutes to process one. Creating and waiting end
-together after 200 seconds, because claude.ai gives up on a tool after 240. A post without an
-outcome by then is no error: the answer names its id.
+and for up to 150 with a video, on TikTok and on LinkedIn, which need more time. Creating and
+waiting end together after 200 seconds, because claude.ai gives up on a tool after 240. A post
+without an outcome by then is no error: the answer names its id.
 
-`list_posts` shows at most 50 posts with the start of their text and of their comment, and says how
-many it left out. With `post_id` it shows one post with both in full, its alt texts and the URLs of
-its images or its video. Fields that a post does not have are missing in every answer.
+`list_posts` shows at most 50 posts with the start of their text and of their comment, and of
+`tiktok` and `youtube` what is not the default, and says how many it left out. With `post_id` it
+shows one post with all of that in full, its alt texts and the URLs of its images, its video or its
+PDF. Fields that a post does not have are missing in every answer.
 
 **Numbers.** `get_insights` asks for the posts that went out in the last 30 days unless it gets
-other days, at most the latest 50, and shows for every channel of a post what Meta counts: `views`,
-`reach`, `likes`, `comments`, `shares` and `saves`. `totals` adds them up per channel, all but the
-reach: it counts people, and someone who saw two posts would count twice. A few things to know:
+other days, at most the latest 50, and shows for every channel of a post what the platform counts:
+`views`, `reach`, `likes`, `comments`, `shares` and `saves`. `totals` adds them up per channel, all
+but the reach: it counts people, and someone who saw two posts would count twice. A few things to
+know:
 
 - Only posts made through ContentGun are in it, neither the followers nor the numbers of the whole
   account.
-- The numbers are up to 48 hours late. A number Meta does not name is missing in the answer, which
-  is not the same as 0.
+- The numbers of Instagram, Facebook and TikTok are up to 48 hours late. A number the platform does
+  not name is missing in the answer, which is not the same as 0.
 - On Facebook, `likes` are all reactions, and there are no `saves`.
+- YouTube tells only `views`, `likes` and `comments`, and LinkedIn nothing about the posts on a
+  profile, which `error` says.
 - Four posts are asked at a time, all within 200 seconds. A post or a channel that fails says why in
   `error` and leaves the others.
 

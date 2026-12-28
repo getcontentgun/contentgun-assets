@@ -6,8 +6,10 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from client import (
     POST_ID,
@@ -32,10 +34,25 @@ PUBLISH = Wording(
 )
 TIME_ZONE = "Europe/Berlin"
 BERLIN = ZoneInfo(TIME_ZONE)
-CHANNELS = {"instagram": "Instagram", "facebook": "Facebook"}
+CHANNELS = {
+    "instagram": "Instagram",
+    "facebook": "Facebook",
+    "tiktok": "TikTok",
+    "youtube": "YouTube",
+    "linkedin": "LinkedIn",
+}
 MAX_IMAGES = 20
-MAX_TEXT = {"instagram": 2200, "facebook": 20_000}
-MAX_COMMENT = {"instagram": 2200, "facebook": 8000}
+# By the count of the channel, see _length().
+MAX_TEXT = {
+    "instagram": 2200,
+    "facebook": 20_000,
+    "tiktok": 4000,
+    "youtube": 5000,
+    "linkedin": 3000,
+}
+MAX_TIKTOK_VIDEO_TEXT = 2200
+MAX_YOUTUBE_TITLE = 100
+MAX_COMMENT = {"instagram": 2200, "facebook": 8000, "linkedin": 1250}
 MAX_ALT_TEXT = 1000
 MAX_COLLABORATORS = 3
 MAX_HASHTAGS = 30
@@ -43,6 +60,32 @@ MAX_MENTIONS = 20
 MAX_LISTED = 50
 EXCERPT = 100
 VIDEO_SUFFIX = ".mp4"
+PDF_SUFFIX = ".pdf"
+IMAGES, VIDEO, PDF = "images", "video", "PDF"
+# A post gets a field as soon as one of its channels takes it. The service leaves it out on the
+# others, and refuses a post without any such channel.
+TAKERS = {
+    "alt_texts": ("instagram", "facebook", "linkedin"),
+    "first_comment": ("instagram", "facebook", "youtube", "linkedin"),
+    "collaborators": ("instagram",),
+    "place_id": ("instagram", "facebook"),
+    "ai_generated": ("instagram", "facebook", "tiktok", "youtube"),
+    "cover": tuple(CHANNELS),
+    "tiktok": ("tiktok",),
+    "youtube": ("youtube",),
+}
+EMPTY = {
+    "alt_texts": (),
+    "first_comment": "",
+    "collaborators": (),
+    "place_id": "",
+    "ai_generated": False,
+}
+# What a video may be is left to the service, which knows its length and its size. Facebook takes
+# the least, so a video it refuses is refused before there is a post elsewhere.
+STRICTEST_FIRST = ("facebook", "tiktok", "linkedin", "instagram", "youtube")
+# They take their time for images as well, and every platform takes minutes for a video.
+SLOW = ("tiktok", "linkedin")
 INSIGHT_DAYS = 30
 INSIGHTS_AT_ONCE = 4
 # Without reach: it counts people, and one who saw two posts would count twice.
@@ -54,7 +97,7 @@ LEAD = timedelta(minutes=2)
 CALL_S = 200.0
 WRITE_S = 120.0
 WAIT_S = 60.0
-VIDEO_WAIT_S = 150.0
+LONG_WAIT_S = 150.0
 PAUSE_S = 3.0
 
 MOMENT = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?")
@@ -71,18 +114,24 @@ NOT_CONNECTED = (
     "No account is connected for this team. The operator of ContentGun connects one; tell the user."
 )
 INSIGHTS = (
-    "The numbers are those of Meta and up to 48 hours late. A missing one is unknown: Meta does "
-    "not give it, or not yet."
+    "The numbers come from the platforms, those of Instagram, Facebook and TikTok up to 48 hours "
+    "late. A missing one is unknown: the platform does not give it, or not yet. YouTube gives "
+    "views, likes and comments only, and LinkedIn no numbers for the posts on a profile."
 )
 NO_TIME = "There was no time left to ask for this post. Ask for fewer days."
 NOTES = {
-    "publishing": "publishing: Meta has not confirmed the post yet. Look again in a minute with "
-    "list_posts and its post_id, and do not publish it again.",
+    "publishing": "publishing: the platform has not confirmed the post yet. Look again in a minute "
+    "with list_posts and its post_id, and do not publish it again.",
     "failed": "failed: the post is not out on that channel, error says why, and it stays that "
     "way. Once the cause is fixed, create it again for that channel only.",
-    "unknown": "unknown: the post may be out, the answer of Meta was lost. The user has to look "
-    "at the account before you create it again.",
+    "unknown": "unknown: the post may be out, the answer of the platform was lost. The user has to "
+    "look at the account before you create it again.",
 }
+NO_LINK = (
+    "published on tiktok without a link: the post is out. TikTok tells the link some minutes "
+    "later, and only that of a public post: call get_insights with its post_id then. Never publish "
+    "it again for the link."
+)
 ADDITION_NOTES = {
     "publishing": "comment, ai_label or cover publishing: the post is out, and this is still being "
     "added. Look again in a minute with list_posts and its post_id.",
@@ -95,10 +144,64 @@ ADDITION_NOTES = {
 }
 
 
+class TikTok(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    privacy: Literal["public", "friends", "followers", "private"] = Field(
+        default="public",
+        description="Who sees a post with images: everyone, friends who follow each other, the "
+        "followers, or only the account itself. A video is always public.",
+    )
+    comments: bool = Field(default=True, description="Others may comment.")
+    duet: bool = Field(
+        default=True, description="Others may show the video next to one of their own."
+    )
+    stitch: bool = Field(
+        default=True, description="Others may use a part of the video in one of their own."
+    )
+    own_brand: bool = Field(
+        default=False,
+        description="Marks the post as advertising for the own brand. Only when the user says so.",
+    )
+    paid_partnership: bool = Field(
+        default=False,
+        description="Marks the post as advertising that somebody else pays for. Only when the "
+        "user says so. Not in a private post.",
+    )
+    cover_at: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = Field(
+        default=None,
+        description="Only for a video: the second whose picture becomes the cover on TikTok, in "
+        "place of cover.",
+    )
+
+
+class YouTube(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    title: str = Field(
+        default="",
+        description=f"The title of the video, one line of at most {MAX_YOUTUBE_TITLE} characters "
+        "without < and >. Without one, it is the first line of the text.",
+    )
+    privacy: Literal["public", "unlisted", "private"] = Field(
+        default="public",
+        description="Who sees the video: everyone, everyone who has its link, or only the channel "
+        "itself.",
+    )
+    made_for_kids: bool = Field(
+        default=False, description="true for a video that is made for children."
+    )
+
+
+# What a post decides for one channel alone, in a field with the name of the channel. The defaults
+# are those of the service.
+SETTINGS = {"tiktok": TikTok, "youtube": YouTube}
+
+
 @dataclass(frozen=True)
 class Extras:
-    """What a post can have besides its text and its images or its video. None is not given; in a
-    change, an empty value takes the field away."""
+    """What a post can have besides its text and what it shows. None is not given; in a change, an
+    empty value takes the field away, and of tiktok and youtube only what was set changes."""
 
     alt_texts: Sequence[str] | None = None
     first_comment: str | None = None
@@ -106,6 +209,8 @@ class Extras:
     place_id: str | None = None
     ai_generated: bool | None = None
     cover: str | None = None
+    tiktok: TikTok | None = None
+    youtube: YouTube | None = None
 
     def given(self) -> dict[str, Any]:
         """What was given, in the form the service stores it."""
@@ -117,6 +222,8 @@ class Extras:
             "place_id": self.place_id and self.place_id.strip(),
             "ai_generated": self.ai_generated,
             "cover": self.cover and self.cover.strip(),
+            "tiktok": self.tiktok and self.tiktok.model_dump(exclude_unset=True) or None,
+            "youtube": self.youtube and self.youtube.model_dump(exclude_unset=True) or None,
         }
         return {name: value for name, value in fields.items() if value is not None}
 
@@ -126,82 +233,224 @@ NO_EXTRAS = Extras()
 
 @dataclass(frozen=True)
 class Draft:
-    """One post to create. Different texts for the two channels make two of them. fields holds the
-    extras it has, and none that is empty."""
+    """One post to create. Channels with the same text share one. fields holds what it has besides,
+    and nothing that is empty or that none of its channels takes."""
 
     channels: tuple[str, ...]
     text: str
     fields: Mapping[str, Any]
 
 
-def media_of(images: Sequence[str] | None, video: str | None) -> tuple[str, ...]:
-    """What a post shows: its images, or its one video."""
-    if images and video:
-        raise AssetsError("A post has either images or a video. Pass one of them.")
+def kind_of(media: Sequence[str]) -> str:
+    """What a post shows, as a message names it."""
+    if any(url.endswith(VIDEO_SUFFIX) for url in media):
+        return VIDEO
+    return PDF if any(url.endswith(PDF_SUFFIX) for url in media) else IMAGES
+
+
+def media_of(images: Sequence[str] | None, video: str | None, pdf: str | None) -> tuple[str, ...]:
+    """What a post shows: its images, its one video or its one PDF."""
+    if sum(map(bool, (images, video, pdf))) > 1:
+        raise AssetsError(
+            "A post shows images, a video or a PDF. Pass one of them, and another in a call of its "
+            "own."
+        )
     if images:
         return tuple(images)
-    if video and has_video([video]):
-        return (video,)
-    raise AssetsError("Pass images, or as video the video_url that create_video_upload returned.")
+    for url, kind in ((video, VIDEO), (pdf, PDF)):
+        if url and kind_of([url]) == kind:
+            return (url,)
+    raise AssetsError(
+        "Pass images, as video the video_url that create_video_upload returned, or as pdf the PDF "
+        "that render_carousel returned."
+    )
 
 
-def has_video(media: Sequence[str]) -> bool:
-    return any(url.endswith(VIDEO_SUFFIX) for url in media)
-
-
-def drafts_of(instagram_text: str | None, facebook_text: str | None, extras: Extras) -> list[Draft]:
-    texts = {
-        channel: text.strip()
-        for channel, text in (("instagram", instagram_text), ("facebook", facebook_text))
-        if text and text.strip()
-    }
-    if not texts:
-        raise AssetsError("Pass instagram_text, facebook_text or both.")
-    fields = {name: value for name, value in extras.given().items() if value}
-    if len(set(texts.values())) == 1:
-        return [Draft(tuple(texts), next(iter(texts.values())), fields)]
-    # The service refuses collaborators for Facebook alone, and the Instagram post is there by then.
-    shared = {name: value for name, value in fields.items() if name != "collaborators"}
-    return [
-        Draft(("instagram",), texts["instagram"], fields),
-        Draft(("facebook",), texts["facebook"], shared),
+def drafts_of(texts: Mapping[str, str | None], extras: Extras) -> list[Draft]:
+    """One post for every different text, with the fields its channels take."""
+    channels: dict[str, list[str]] = {}
+    for channel, text in texts.items():
+        if text and text.strip():
+            channels.setdefault(text.strip(), []).append(channel)
+    if not channels:
+        raise AssetsError(
+            f"Pass the text of every channel the post goes to: {_texts(CHANNELS, 'or')}."
+        )
+    given = {name: value for name, value in extras.given().items() if value}
+    drafts = [
+        Draft(tuple(names), text, _fields_of(names, given)) for text, names in channels.items()
     ]
+    for name in given:
+        # Always passed with images, but TikTok has no place for them.
+        if name != "alt_texts" and not any(name in draft.fields for draft in drafts):
+            raise AssetsError(f"{_nowhere(name)} No post was created.")
+    return drafts
+
+
+def _fields_of(channels: Collection[str], given: Mapping[str, Any]) -> dict[str, Any]:
+    fields = {
+        name: value
+        for name, value in given.items()
+        if _is_taken(name, channels, given.get("youtube"))
+    }
+    # All settings, those that were not given as well: _differing() compares them with a post.
+    return fields | {
+        name: kind().model_dump() | given.get(name, {})
+        for name, kind in SETTINGS.items()
+        if name in channels
+    }
+
+
+def _is_taken(name: str, channels: Collection[str], youtube: Mapping[str, Any] | None) -> bool:
+    """Whether one of the channels takes a field. YouTube takes no comment on a video that is
+    private or made for kids."""
+    takers = set(TAKERS[name]) & set(channels)
+    if name == "first_comment" and youtube:
+        if youtube.get("privacy") == "private" or youtube.get("made_for_kids"):
+            takers.discard("youtube")
+    return bool(takers)
+
+
+def _nowhere(name: str) -> str:
+    """Why a post cannot have a field that none of its channels takes."""
+    if name in SETTINGS:
+        return f"{name} holds settings for {CHANNELS[name]}, and this post does not go there."
+    if name == "first_comment":
+        return (
+            "TikTok takes no first_comment, and YouTube none on a video that is private or made "
+            "for kids. This post goes nowhere else."
+        )
+    takers = TAKERS[name]
+    has = "has" if len(takers) == 1 else "have"
+    return f"Only {_names(takers)} {has} {name}, and this post does not go there."
+
+
+def _length(channel: str, text: str) -> int:
+    """How long a text is by the count of a channel. TikTok and LinkedIn count UTF-16, in which most
+    emojis are two characters, and YouTube counts bytes."""
+    if channel == "youtube":
+        return len(text.encode())
+    return len(text.encode("utf-16-le")) // 2 if channel in ("tiktok", "linkedin") else len(text)
 
 
 def problem_of(
     channels: Collection[str], text: str, media: Sequence[str], fields: Mapping[str, Any]
 ) -> str | None:
-    """Why the service or Meta would refuse the post, as far as it shows beforehand. The service
-    leaves the format of the images, the hashtags and the mentions to Meta, which refuses the post
-    when it is due."""
+    """Why the service or a platform would refuse the post, as far as it shows beforehand. The
+    service leaves the format of the images, the hashtags and the mentions to Instagram, which
+    refuses the post when it is due."""
+    return (
+        _media_problem(channels, media)
+        or _text_problem(channels, text, kind_of(media))
+        or ("youtube" in channels and _youtube_problem(text, fields.get("youtube") or {}))
+        or _fields_problem(channels, media, fields)
+        or ("tiktok" in channels and _tiktok_problem(kind_of(media), fields.get("tiktok") or {}))
+        or ("instagram" in channels and _instagram_problem(text, media))
+        or None
+    )
+
+
+def _media_problem(channels: Collection[str], media: Sequence[str]) -> str | None:
+    kind = kind_of(media)
+    if kind != IMAGES and len(media) > 1:
+        return f"A post with a {kind} shows nothing else."
+    if kind == PDF and set(channels) != {"linkedin"}:
+        return (
+            "Only LinkedIn takes a PDF, so pass linkedin_text alone with it. The other channels "
+            "take images or a video, in a post of their own."
+        )
+    if kind == IMAGES and "youtube" in channels:
+        return "YouTube takes a video only, and this post shows images."
+    if kind == IMAGES and "linkedin" in channels and len(media) > 1:
+        return (
+            "LinkedIn takes one image. A carousel goes there as the PDF of render_carousel, in a "
+            "post of its own: pass pdf and linkedin_text alone."
+        )
+    return None
+
+
+def _exchange_problem(before: Sequence[str], media: Sequence[str] | None) -> str | None:
+    """Why a planned post cannot show something else."""
+    kind = kind_of(before)
+    if media is None or (kind != VIDEO and kind_of(media) == kind):
+        return None
+    shows = "images" if kind == IMAGES else f"a {kind}"
+    fixed = "cannot be changed" if kind == VIDEO else f"only {shows} can replace"
+    return f"This post has {shows}, which {fixed}. Cancel the post and plan it anew."
+
+
+def _text_problem(channels: Collection[str], text: str, kind: str) -> str | None:
     for channel, most in MAX_TEXT.items():
-        if channel in channels and len(text) > most:
-            return (
-                f"{CHANNELS[channel]} takes at most {most} characters, and this text has "
-                f"{len(text)}."
-            )
-    comment = fields.get("first_comment", "")
-    for channel, most in MAX_COMMENT.items():
-        if channel in channels and len(comment) > most:
-            return (
-                f"A comment on {CHANNELS[channel]} takes at most {most} characters, and "
-                f"first_comment has {len(comment)}."
-            )
-    alt_texts = fields.get("alt_texts")
-    if has_video(media):
-        if alt_texts:
-            return "A video has no alt texts. Leave alt_texts out."
-    elif fields.get("cover"):
-        return "Only a video has a cover, and this post shows images. Leave cover out."
-    elif alt_texts and len(alt_texts) != len(media):
+        if channel == "tiktok" and kind == VIDEO:
+            most = MAX_TIKTOK_VIDEO_TEXT
+        if channel in channels and (length := _length(channel, text)) > most:
+            unit = "bytes" if channel == "youtube" else "characters"
+            counted = "this text has" if length == len(text) else "by its count this text has"
+            return f"{CHANNELS[channel]} takes at most {most} {unit}, and {counted} {length}."
+    return None
+
+
+def _youtube_problem(text: str, settings: Mapping[str, Any]) -> str | None:
+    title = settings.get("title", "")
+    if any(sign in title for sign in "<>\r\n"):
+        return "YouTube takes a title of one line without < and >."
+    if any(sign in text for sign in "<>"):
+        return "YouTube takes no text with < or >."
+    length = _length("tiktok", title or text.strip().partition("\n")[0].strip())
+    if length <= MAX_YOUTUBE_TITLE:
+        return None
+    if title:
+        return (
+            f"YouTube takes a title of at most {MAX_YOUTUBE_TITLE} characters, and this one has "
+            f"{length}."
+        )
+    return (
+        f"YouTube takes a title of at most {MAX_YOUTUBE_TITLE} characters, and the first line of "
+        f"the text, which stands in for it, has {length}. Pass a title in youtube."
+    )
+
+
+def _fields_problem(
+    channels: Collection[str], media: Sequence[str], fields: Mapping[str, Any]
+) -> str | None:
+    kind, alt_texts = kind_of(media), fields.get("alt_texts")
+    if alt_texts and kind != IMAGES:
+        return f"A {kind} has no alt texts. Leave alt_texts out."
+    if alt_texts and len(alt_texts) != len(media):
         return (
             f"alt_texts needs one text per image, so {len(media)}, and has {len(alt_texts)}. "
             "Pass an empty one for an image without."
         )
-    if "instagram" not in channels:
-        if fields.get("collaborators"):
-            return "Only Instagram has collaborators, and this post does not go there."
-        return None
+    if fields.get("cover") and kind != VIDEO:
+        return "Only a video has a cover. Leave cover out."
+    for name in TAKERS:
+        if fields.get(name) and not _is_taken(name, channels, fields.get("youtube")):
+            return _nowhere(name)
+    comment = fields.get("first_comment") or ""
+    for channel, most in MAX_COMMENT.items():
+        if channel in channels and (length := _length(channel, comment)) > most:
+            return (
+                f"A comment on {CHANNELS[channel]} takes at most {most} characters, and "
+                f"first_comment has {length}."
+            )
+    return None
+
+
+def _tiktok_problem(kind: str, settings: Mapping[str, Any]) -> str | None:
+    privacy = settings.get("privacy", "public")
+    if kind == VIDEO and privacy != "public":
+        return (
+            "A video on TikTok is always public, TikTok lets no app choose anything else. Leave "
+            "privacy out of tiktok, or leave TikTok out."
+        )
+    if settings.get("paid_partnership") and privacy == "private":
+        return "TikTok takes no paid_partnership in a private post."
+    if settings.get("cover_at") is not None and kind != VIDEO:
+        return "Only a video has a cover. Leave cover_at out of tiktok."
+    return None
+
+
+def _instagram_problem(text: str, media: Sequence[str]) -> str | None:
     for kind, pattern, most in (
         ("hashtags", HASHTAG, MAX_HASHTAGS),
         ("mentions", MENTION, MAX_MENTIONS),
@@ -234,8 +483,22 @@ def _id(value: str) -> str:
     return value
 
 
-def _names(channels: Collection[str]) -> str:
-    return " and ".join(CHANNELS.get(channel, channel) for channel in channels)
+def _listed(names: Iterable[str], word: str = "and") -> str:
+    *others, last = names
+    return f"{', '.join(others)} {word} {last}" if others else last
+
+
+def _names(channels: Iterable[str]) -> str:
+    return _listed(CHANNELS.get(channel, channel) for channel in channels)
+
+
+def _texts(channels: Iterable[str], word: str = "and") -> str:
+    """The parameters that hold the texts for the channels."""
+    return _listed((f"{channel}_text" for channel in channels), word)
+
+
+def _goes_to(post: Post) -> list[str]:
+    return [target.channel for target in post.targets]
 
 
 def _state(post: Post) -> str:
@@ -253,8 +516,26 @@ def _start(text: str) -> str:
     return line if len(line) <= EXCERPT else f"{line[:EXCERPT].rstrip()}…"
 
 
+def _lacks_link(target: Target) -> bool:
+    return (target.channel, target.status) == ("tiktok", "published") and not target.permalink
+
+
 def _media_count(post: Post) -> dict[str, Any]:
-    return {"has_video": True} if has_video(post.media) else {"image_count": len(post.media)}
+    kind = kind_of(post.media)
+    return {"image_count": len(post.media)} if kind == IMAGES else {f"has_{kind.lower()}": True}
+
+
+def _settings(post: Post, *, whole: bool) -> dict[str, Any]:
+    """What a post decides for single channels: all that is set, or what is not the default."""
+    shown = {}
+    for name, kind in SETTINGS.items():
+        defaults = {} if whole else kind().model_dump()
+        shown[name] = {
+            key: value
+            for key, value in (getattr(post, name) or {}).items()
+            if value not in (None, "") and value != defaults.get(key)
+        }
+    return shown
 
 
 def _shown(post: Post, *, whole: bool = False) -> dict[str, Any]:
@@ -278,9 +559,10 @@ def _shown(post: Post, *, whole: bool = False) -> dict[str, Any]:
         "channels": channels,
     }
     if whole:
+        kind = kind_of(post.media)
         content = {
             "text": post.text,
-            **({"video": post.media[0]} if has_video(post.media) else {"images": list(post.media)}),
+            kind.lower(): list(post.media) if kind == IMAGES else post.media[0],
             "alt_texts": list(post.alt_texts) if any(post.alt_texts) else None,
             "first_comment": post.first_comment,
         }
@@ -296,6 +578,7 @@ def _shown(post: Post, *, whole: bool = False) -> dict[str, Any]:
         "place_id": post.place_id,
         "ai_generated": post.ai_generated,
         "cover": post.cover,
+        **_settings(post, whole=whole),
     }
     return shown | {name: value for name, value in content.items() if value}
 
@@ -349,22 +632,54 @@ def _file(url: str) -> str:
     return "/".join(url.split("/")[-3:])
 
 
-def _differing(post: Post, draft: Draft) -> list[str]:
-    """The extras in which an existing post is not the one to create."""
-    wanted = {
-        "alt_texts": ("",) * len(post.media),
-        "first_comment": "",
-        "collaborators": (),
-        "place_id": "",
-        "ai_generated": False,
-        "cover": "",
-    } | draft.fields
-    if "instagram" not in draft.channels:
-        del wanted["collaborators"]
-    found = {name: getattr(post, name) for name in wanted}
-    for values in (wanted, found):
-        values["cover"] = _file(values["cover"])
-    return [name for name, value in wanted.items() if value != found[name]]
+def _comparable(name: str, value: Any) -> Any:
+    """A field in a form in which that of a call and that of a post can be compared."""
+    if name == "alt_texts":
+        return value if any(value or ()) else None
+    if name == "cover":
+        return _file(value) if value else None
+    if name in SETTINGS:
+        return value and {key: value.get(key) for key in SETTINGS[name].model_fields}
+    return value or None
+
+
+def _differing(post: Post, draft: Draft, shared: Collection[str]) -> list[str]:
+    """The fields in which an existing post is not the one to create, of those that the channels
+    both go to take."""
+    return [
+        name
+        for name, takers in TAKERS.items()
+        if set(takers) & set(shared)
+        and _comparable(name, draft.fields.get(name)) != _comparable(name, getattr(post, name))
+    ]
+
+
+def _completed(before: Post, given: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """What to send for a change, and the fields the post has after it. The service replaces all
+    settings of a channel at once and drops them when the post leaves the channel, but refuses any
+    other field that no channel takes any more, so the same request empties it."""
+    has = {name: getattr(before, name) for name in TAKERS}
+    if not any(before.alt_texts):
+        has["alt_texts"] = ()
+    changes = dict(given)
+    for name in SETTINGS:
+        if name in given:
+            changes[name] = (has[name] or {}) | given[name]
+    fields = has | changes
+    if "channels" in given:
+        for name in TAKERS.keys() - given.keys():
+            if has[name] and not _is_taken(name, given["channels"], fields["youtube"]):
+                fields[name] = None
+                if name in EMPTY:
+                    changes[name] = EMPTY[name]
+    if "alt_texts" not in given:
+        # The service keeps those of the images that stay, whatever their number is then.
+        del fields["alt_texts"]
+    return changes, fields
+
+
+def _is_slow(post: Post) -> bool:
+    return kind_of(post.media) == VIDEO or any(channel in SLOW for channel in _goes_to(post))
 
 
 def _unclear(exc: AssetsApiError) -> bool:
@@ -395,11 +710,23 @@ class Publishing:
         facebook_text: str | None = None,
         extras: Extras = NO_EXTRAS,
         video: str | None = None,
+        *,
+        pdf: str | None = None,
+        tiktok_text: str | None = None,
+        youtube_text: str | None = None,
+        linkedin_text: str | None = None,
     ) -> dict[str, Any]:
         client = self._client.for_tenant(tenant)
         deadline = self._clock() + CALL_S
-        media = media_of(images, video)
-        drafts = drafts_of(instagram_text, facebook_text, extras)
+        media = media_of(images, video, pdf)
+        texts = {
+            "instagram": instagram_text,
+            "facebook": facebook_text,
+            "tiktok": tiktok_text,
+            "youtube": youtube_text,
+            "linkedin": linkedin_text,
+        }
+        drafts = drafts_of(texts, extras)
         posts = await self._create(client, tenant, drafts, media, None, deadline)
         return self._answer(await self._settled(client, posts, deadline))
 
@@ -412,11 +739,23 @@ class Publishing:
         facebook_text: str | None = None,
         extras: Extras = NO_EXTRAS,
         video: str | None = None,
+        *,
+        pdf: str | None = None,
+        tiktok_text: str | None = None,
+        youtube_text: str | None = None,
+        linkedin_text: str | None = None,
     ) -> dict[str, Any]:
         client = self._client.for_tenant(tenant)
         deadline = self._clock() + CALL_S
-        media = media_of(images, video)
-        drafts = drafts_of(instagram_text, facebook_text, extras)
+        media = media_of(images, video, pdf)
+        texts = {
+            "instagram": instagram_text,
+            "facebook": facebook_text,
+            "tiktok": tiktok_text,
+            "youtube": youtube_text,
+            "linkedin": linkedin_text,
+        }
+        drafts = drafts_of(texts, extras)
         moment = self._moment(publish_at)
         return self._answer(await self._create(client, tenant, drafts, media, moment, deadline))
 
@@ -458,10 +797,12 @@ class Publishing:
         channels: Sequence[str] | None = None,
         images: Sequence[str] | None = None,
         extras: Extras = NO_EXTRAS,
+        pdf: str | None = None,
     ) -> dict[str, Any]:
         client = self._client.for_tenant(tenant)
         post_id = _id(post_id)
-        content = {"text": text, "channels": channels, "media": images}
+        media = media_of(images, None, pdf) if images or pdf else None
+        content = {"text": text, "channels": channels, "media": media}
         changes: dict[str, Any] = {
             name: value for name, value in content.items() if value is not None
         } | extras.given()
@@ -470,24 +811,17 @@ class Publishing:
         if not changes:
             raise AssetsError(
                 "Pass what to change: publish_at, text, channels, images, alt_texts, "
-                "first_comment, collaborators, place_id, ai_generated or cover."
+                "first_comment, collaborators, place_id, ai_generated, cover, pdf, tiktok or "
+                "youtube."
             )
         if changes.keys() != {"publish_at"}:
             before = await client.post(post_id)
-            if images and has_video(before.media):
-                raise AssetsError(
-                    "This post has a video, which cannot be changed. Cancel the post and plan it "
-                    "anew. The post was not changed."
-                )
-            goes_to = channels or [target.channel for target in before.targets]
-            if before.collaborators and "instagram" not in goes_to:
-                changes.setdefault("collaborators", ())
-            fields = {"first_comment": before.first_comment, "collaborators": before.collaborators}
-            problem = problem_of(
-                goes_to,
+            changes, fields = _completed(before, changes)
+            problem = _exchange_problem(before.media, media) or problem_of(
+                channels or _goes_to(before),
                 before.text if text is None else text.strip(),
-                images or before.media,
-                fields | changes,
+                media or before.media,
+                fields,
             )
             if problem:
                 raise AssetsError(f"{problem} The post was not changed.")
@@ -543,6 +877,10 @@ class Publishing:
         failures = [entry for entry in found if isinstance(entry, AssetsApiError)]
         if failures and len(failures) == len(found):
             raise failures[0]
+        if post_id is not None and any(map(_lacks_link, latest[0].targets)):
+            # With the question for the numbers, the service looks for the link as well.
+            with suppress(AssetsApiError):
+                latest = [await client.post(latest[0].id)]
         logger.info("Read the numbers of posts tenant=%s posts=%d", tenant, len(latest))
         answer = self._times() | {"posts": list(map(_measured, latest, found))}
         if len(latest) > 1:
@@ -591,19 +929,21 @@ class Publishing:
                 raise AssetsError(f"{problem} No post was created.")
         if len(drafts) > 1:
             connected = await client.channels()
-            missing = [name for name in CHANNELS if name not in connected]
+            wanted = [channel for draft in drafts for channel in draft.channels]
+            missing = [channel for channel in wanted if channel not in connected]
             if missing:
                 raise AssetsError(
-                    f"{_names(missing)} is not connected for this team. No post was created."
+                    f"{_names(missing)} {'is' if len(missing) == 1 else 'are'} not connected for "
+                    "this team. No post was created."
                 )
-        # Of a video that passed the upload, Facebook alone may refuse the length or the format.
-        ordered = drafts[::-1] if has_video(media) else drafts
+        if kind_of(media) == VIDEO:
+            drafts = sorted(drafts, key=lambda one: min(map(STRICTEST_FIRST.index, one.channels)))
         posts: list[Post] = []
-        for draft in ordered:
+        for number, draft in enumerate(drafts):
             try:
                 post = await self._create_one(client, tenant, draft, media, moment, deadline)
             except AssetsApiError as exc:
-                raise AssetsError(self._reason(exc, draft, posts)) from None
+                raise AssetsError(self._reason(exc, posts, drafts[number:])) from None
             posts.append(post)
         return posts
 
@@ -634,7 +974,7 @@ class Publishing:
             tenant,
             post.id,
             ",".join(draft.channels),
-            "videos" if has_video(media) else "images",
+            {IMAGES: "images", VIDEO: "videos", PDF: "pdfs"}[kind_of(media)],
             len(media),
             "now" if moment is None else moment.isoformat(),
         )
@@ -647,18 +987,20 @@ class Publishing:
         now = self._now()
         live = [t.channel for t in post.targets if t.status not in ("failed", "cancelled")]
         missing = [channel for channel in draft.channels if channel not in live]
+        shared = [channel for channel in draft.channels if channel in live]
         same_time = post.publish_at <= now if moment is None else post.publish_at == moment
-        differing = _differing(post, draft)
+        differing = _differing(post, draft, shared)
         if same_time and not missing and not differing:
             return
         sentences = [
-            f"The same text and {'video' if has_video(post.media) else 'images'} are already in "
-            f"the post {post.id}, {_state(post)}, so "
-            "nothing new was created."
+            f"The same text and {kind_of(post.media)} are already in the post {post.id}, "
+            f"{_state(post)}, so nothing new was created."
         ]
         if missing:
+            are, them = ("is", "it") if len(missing) == 1 else ("are", "them")
             sentences.append(
-                f"{_names(missing)} is missing there: pass {missing[0]}_text alone to create it."
+                f"{_names(missing)} {are} missing there: pass {_texts(missing)} alone to create "
+                f"{them}."
             )
         if differing:
             planned = all(target.status == "scheduled" for target in post.targets)
@@ -679,19 +1021,33 @@ class Publishing:
             )
         raise AssetsApiError(" ".join(sentences), 409)
 
-    def _reason(self, exc: AssetsApiError, draft: Draft, created: Sequence[Post]) -> str:
+    def _reason(self, exc: AssetsApiError, created: Sequence[Post], left: Sequence[Draft]) -> str:
+        """What became of every post of a call: those that exist, the one that failed, which is the
+        first of those that are left, and the others, which were not tried."""
         if not created:
             return f"{exc} {REPEAT}" if _unclear(exc) else str(exc)
-        [first] = created
         sentences = [
-            f"The {_names([target.channel for target in first.targets])} post exists as "
-            f"{first.id}, {_state(first)}. The {_names(draft.channels)} post failed: {exc}"
+            f"The {_names(_goes_to(post))} post exists as {post.id}, {_state(post)}."
+            for post in created
         ]
-        if exc.status != 409:
-            sentences.append(
-                "Exactly the same call within 10 minutes creates only what is missing. Later, "
-                f"look with list_posts first, then pass {draft.channels[0]}_text alone."
-            )
+        sentences.append(f"The {_names(left[0].channels)} post failed: {exc}")
+        others = [channel for draft in left[1:] for channel in draft.channels]
+        if exc.status == 409:
+            if others:
+                sentences.append(
+                    f"Nothing was created for {_names(others)} yet: pass {_texts(others)} alone."
+                )
+            return " ".join(sentences)
+        if others:
+            sentences.append(f"Nothing was created for {_names(others)}.")
+        texts = _texts([*left[0].channels, *others])
+        # With another video, the same call would create the posts that exist a second time.
+        sentences.append(
+            f"With that corrected, pass {texts} alone."
+            if exc.status == 400
+            else "Exactly the same call within 10 minutes creates only what is missing. Later, "
+            f"look with list_posts first, then pass {texts} alone."
+        )
         return " ".join(sentences)
 
     async def _settled(
@@ -699,8 +1055,7 @@ class Publishing:
     ) -> list[Post]:
         """The posts once every channel has an outcome, or as they are when the time is up."""
         current = {post.id: post for post in posts}
-        # Meta takes minutes to process a video before it is out.
-        wait = VIDEO_WAIT_S if any(has_video(post.media) for post in posts) else WAIT_S
+        wait = LONG_WAIT_S if any(map(_is_slow, posts)) else WAIT_S
         try:
             async with asyncio.timeout(min(wait, deadline - self._clock())):
                 while pending := [post.id for post in current.values() if _in_progress(post)]:
@@ -752,5 +1107,7 @@ class Publishing:
         added = {part.status for _, target in targets for part in _additions(target).values()}
         notes = [note for status, note in NOTES.items() if status in statuses]
         notes += [note for status, note in ADDITION_NOTES.items() if status in added]
+        if any(_lacks_link(target) for _, target in targets):
+            notes.append(NO_LINK)
         answer = self._times() | {"posts": [_shown(post, whole=whole) for post in posts]}
         return answer | {"notes": notes} if notes else answer

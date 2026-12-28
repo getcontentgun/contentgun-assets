@@ -1,8 +1,6 @@
 import asyncio
 import json
 import logging
-from collections import defaultdict
-from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
@@ -12,7 +10,6 @@ import publishing
 from app.files import VIDEO_URL_SECONDS
 from app.video import MAX_BYTES, MAX_SECONDS, MAX_WIDTH, MIN_SECONDS
 from client import PublishClient
-from errors import AssetsError
 from publishing import (
     ADDITION_NOTES,
     INSIGHTS,
@@ -26,7 +23,32 @@ from publishing import (
     Publishing,
 )
 from remote_config import ServiceSettings
-from tests.mcp_remote import LEGACY, Clock, call, remote_config, running, sign_in, tool
+from tests.fake_publish import (
+    CARD,
+    EMPTY,
+    EXTRAS,
+    KEY,
+    NOW,
+    NUMBERS,
+    PDF,
+    SETTINGS,
+    SIX,
+    TALL,
+    VIDEO,
+    FakePublish,
+    answered,
+    connected,
+    error_of,
+    kept,
+    measured,
+    out,
+    post_id,
+    post_of,
+    refused,
+    target_of,
+    tools_of,
+)
+from tests.mcp_remote import LEGACY, call, remote_config, running, sign_in
 
 TOOLS = [
     "list_channels",
@@ -38,305 +60,13 @@ TOOLS = [
     "cancel_post",
     "get_insights",
 ]
-KEY = "publish-key-of-the-test-suite-0123456789"
-SETTINGS = ServiceSettings("http://publish.test", KEY, 5.0)
-# A Sunday, 17:45:12 in Berlin.
-NOW = datetime(2027, 1, 10, 16, 45, 12, tzinfo=UTC)
-CARD = "https://files.test/o/default/" + "A" * 32 + "/demo-card_4x5_1a2b3c4d.png"
-TALL = CARD.replace("4x5", "9x16")
-VIDEO = "https://files.test/o/default/" + "B" * 32 + "/video_1a2b3c4d.mp4"
 TOO_LONG = (
     "media: Facebook takes a video of at most 90 seconds, and this one has 120. It can go to "
-    "Instagram alone."
+    "another channel."
 )
 ON_FACEBOOK = (
     "from 9:16 to 16:9, at least 540 pixels on the shorter side and at most 90 seconds long"
 )
-SIX = "2027-01-10T18:00"
-EMPTY = {
-    "alt_texts": [],
-    "first_comment": "",
-    "collaborators": [],
-    "place_id": "",
-    "ai_generated": False,
-}
-EXTRAS = {
-    "alt_texts": ["Drei Lampen"],
-    "first_comment": "Alle Ideen im Blog",
-    "collaborators": ["partner"],
-    "place_id": "1234567890",
-    "ai_generated": True,
-}
-PARTS = ("comment", "ai_label", "cover")
-NUMBERS = {
-    "instagram": {
-        "views": 1520,
-        "reach": 1103,
-        "likes": 48,
-        "comments": 5,
-        "shares": 9,
-        "saves": 12,
-    },
-    "facebook": {
-        "views": 310,
-        "reach": 280,
-        "likes": 14,
-        "comments": 0,
-        "shares": 1,
-        "saves": None,
-    },
-}
-
-
-class FakePublish:
-    """contentgun-publish with its posts in memory. It records every request, and gives the
-    answers of queue() before its own, and those of insights for the numbers of a post. additions
-    is what becomes of everything that follows a post, on_facebook what Facebook has against a
-    video."""
-
-    def __init__(self, now=NOW):
-        self.clock = Clock()
-        self.clock.now = now.timestamp()
-        self.requests = []
-        self.posts = {}
-        self.channels = {"instagram": "acme", "facebook": "Acme GmbH"}
-        self.outcomes = {"instagram": "published", "facebook": "published"}
-        self.additions = "published"
-        self.on_facebook = None
-        self.insights = {}
-        self.takes_s = 0
-        self._queued = defaultdict(list)
-
-    def queue(self, method, *answers):
-        self._queued[method].extend(answers)
-
-    def sent(self, method):
-        return [request for request in self.requests if request.method == method]
-
-    def bodies(self, method="POST"):
-        return [json.loads(request.content) for request in self.sent(method)]
-
-    def __call__(self, request):
-        self.requests.append(request)
-        if self._queued[request.method]:
-            answer = self._queued[request.method].pop(0)
-            if isinstance(answer, Exception):
-                raise answer
-            return answer
-        _, _, resource, *rest = request.url.path.split("/")
-        if resource == "channels":
-            entries = [{"channel": c, "id": "1", "name": n} for c, n in self.channels.items()]
-            return httpx.Response(200, json={"ok": True, "channels": entries})
-        if request.method == "POST":
-            return self._create(json.loads(request.content))
-        if not rest:
-            return httpx.Response(200, json={"ok": True, "posts": list(self.posts.values())})
-        post = self.posts[rest[0]]
-        if rest[1:] == ["insights"]:
-            self.clock.advance(self.takes_s)
-            return self.insights.get(post["id"]) or measured(post)
-        if request.method == "GET":
-            self._publish(post)
-        elif request.method == "PATCH":
-            return self._change(post, json.loads(request.content))
-        else:
-            for target in post["targets"]:
-                target["status"] = "cancelled"
-        return answered(post)
-
-    def _change(self, post, changes):
-        before = {"channels": [t["channel"] for t in post["targets"]], "media": post["media"]}
-        rest = {name: post[name] for name in (*EMPTY, "cover") if name != "alt_texts"}
-        if refusal := refusal_of(before | rest | changes):
-            return refused(400, refusal)
-        known = dict(zip(post["media"], post["alt_texts"], strict=True))
-        if targets := [target_of(channel) for channel in changes.pop("channels", [])]:
-            post["targets"] = targets
-        alt_texts = changes.pop("alt_texts", None)
-        post |= changes
-        post |= {"media": list(map(kept, post["media"])), "cover": kept(post["cover"])}
-        post["alt_texts"] = (
-            [known.get(url, "") for url in post["media"]]
-            if alt_texts is None
-            else alt_texts or [""] * len(post["media"])
-        )
-        return answered(post)
-
-    def _create(self, body):
-        self.clock.advance(self.takes_s)
-        if refusal := refusal_of(body):
-            return refused(400, refusal)
-        if self.on_facebook and is_video(body["media"]) and "facebook" in body["channels"]:
-            return refused(400, self.on_facebook)
-        for post in self.posts.values():
-            live = {t["channel"] for t in post["targets"] if t["status"] != "failed"}
-            same = (post["text"], post["media"]) == (body["text"], [*map(kept, body["media"])])
-            if same and live & set(body["channels"]):
-                return refused(
-                    409,
-                    f"This post exists already as {post['id']}, created less than 10 minutes ago.",
-                )
-        status = "scheduled" if "publish_at" in body else "publishing"
-        now = datetime.fromtimestamp(int(self.clock.now), UTC).isoformat()
-        post = post_of(
-            len(self.posts) + 1,
-            text=body["text"],
-            media=body["media"],
-            publish_at=body.get("publish_at", now),
-            targets=[target_of(channel, status) for channel in body["channels"]],
-            **{name: body[name] for name in (*EMPTY, "cover") if name in body},
-        )
-        self.posts[post["id"]] = post
-        return answered(post, 201)
-
-    def _publish(self, post):
-        for target in post["targets"]:
-            for name in PARTS:
-                if target[name] is not None:
-                    target[name] = addition_of(self.additions)
-            if target["status"] == "publishing":
-                target["status"] = self.outcomes[target["channel"]]
-                if target["status"] == "published":
-                    target["published_at"] = "2027-01-10T16:45:20Z"
-                    target["permalink"] = f"https://{target['channel']}.test/p/1"
-                    target |= dict.fromkeys(parts_of(post, target), addition_of("publishing"))
-                elif target["status"] == "failed":
-                    target["error"] = "Meta says no."
-
-
-def post_id(number):
-    return f"po_{number:024d}"
-
-
-def is_video(media):
-    return any(url.endswith(".mp4") for url in media)
-
-
-def kept(url):
-    """The address of the copy the service keeps, which its answers name."""
-    return url.replace("/o/", "/p/")
-
-
-def refusal_of(body):
-    """Why the service refuses the fields of a post."""
-    for name, value in body.items():
-        if name not in {"text", "channels", "media", "cover", "publish_at", *EMPTY}:
-            return f"{name}: Extra inputs are not permitted."
-        if value is None:
-            return f"{name}: Input should not be null."
-    if is_video(body["media"]):
-        if len(body["media"]) > 1:
-            return "media: A video is a post of its own, without images or another video."
-        if any(body.get("alt_texts", [])):
-            return "alt_texts: Only images have them, and this post shows a video."
-    elif body.get("cover"):
-        return "cover: Only a video has one, and this post shows images."
-    if body.get("alt_texts") and len(body["alt_texts"]) != len(body["media"]):
-        return "alt_texts: Give one per image."
-    if body.get("collaborators") and "instagram" not in body["channels"]:
-        return "collaborators: Only Instagram has them, and the post does not go there."
-    return None
-
-
-def parts_of(post, target):
-    """What the service adds to a post once it is out. Instagram takes all but the comment with
-    the post, and Facebook takes the label with a video."""
-    facebook = target["channel"] == "facebook"
-    has = {
-        "comment": post["first_comment"],
-        "ai_label": facebook and post["ai_generated"] and not is_video(post["media"]),
-        "cover": facebook and post["cover"],
-    }
-    return [name for name in PARTS if has[name]]
-
-
-def addition_of(status):
-    return {"status": status, "error": "Meta says no." if status == "failed" else None}
-
-
-def target_of(channel, status="scheduled", **changes):
-    return {
-        "channel": channel,
-        "status": status,
-        "published_at": None,
-        "published_id": None,
-        "permalink": None,
-        "error": None,
-        **dict.fromkeys(PARTS),
-    } | changes
-
-
-def post_of(number, **changes):
-    post = {
-        "id": post_id(number),
-        "text": "Hallo",
-        "publish_at": "2027-01-10T17:00:00Z",
-        "media": [CARD],
-        "cover": "",
-        **EMPTY,
-        "targets": [target_of("instagram"), target_of("facebook")],
-        "created_at": "2027-01-10T16:45:12Z",
-        "updated_at": "2027-01-10T16:45:12Z",
-    } | changes
-    return post | {
-        "media": [kept(url) for url in post["media"]],
-        "cover": kept(post["cover"]),
-        "alt_texts": post["alt_texts"] or [""] * len(post["media"]),
-    }
-
-
-def out(number, *channels, **changes):
-    """A post that is out."""
-    targets = [
-        target_of(channel, "published", permalink=f"https://{channel}.test/p/{number}")
-        for channel in channels or NUMBERS
-    ]
-    return post_of(number, targets=targets, **changes)
-
-
-def measured(post, **changes):
-    """The numbers of a post, on every channel it is out on. changes goes by channel."""
-    targets = [
-        {"channel": target["channel"], **NUMBERS[target["channel"]], "error": None}
-        | changes.get(target["channel"], {})
-        for target in post["targets"]
-        if target["status"] == "published"
-    ]
-    return httpx.Response(
-        200, json={"ok": True, "insights": {"id": post["id"], "targets": targets}}
-    )
-
-
-def answered(post, status=200):
-    return httpx.Response(status, json={"ok": True, "post": post})
-
-
-def refused(status, error):
-    return httpx.Response(status, json={"ok": False, "error": error})
-
-
-def tools_of(service):
-    client = PublishClient(SETTINGS, httpx.MockTransport(service), wording=PUBLISH)
-    return Publishing(client, service.clock)
-
-
-async def error_of(call):
-    with pytest.raises(AssetsError) as caught:
-        await call
-    return str(caught.value)
-
-
-@asynccontextmanager
-async def connected(service):
-    """A function that calls a tool the way claude.ai does."""
-    config = remote_config(publish=SETTINGS)
-    async with running(config, transport=httpx.MockTransport(service)) as remote:
-        token = (await sign_in(remote)).access
-
-        async def use(name, **arguments):
-            return await tool(remote.client, token, name, arguments)
-
-        yield use
 
 
 @pytest.fixture
@@ -417,7 +147,13 @@ async def test_the_descriptions_carry_the_rules_the_service_does_not_check():
             "agreed",
             "video takes the video_url from create_video_upload",
             ON_FACEBOOK,
-            "offer to post it on Instagram alone",
+            "offer to post it on the others",
+            "It goes to LinkedIn alone",
+            "two calls with the same time",
+            "check that both channels are connected and show the user both posts",
+            "A video is always public there",
+            "Never set own_brand or paid_partnership on your own",
+            "on the profile of the person who connected it, not on a company page",
         ):
             text = " ".join(entries[name]["description"].split())
             assert rule in text, (name, rule)
@@ -438,6 +174,7 @@ async def test_the_limits_of_a_video_are_those_the_upload_checks():
     assert VIDEO_URL_SECONDS == 3600
     assert "Upright in 9:16 is best." in text
     assert ON_FACEBOOK in text
+    assert "for TikTok at most 10 minutes long" in text
 
 
 async def test_the_user_sees_everything_that_becomes_public_before_agreeing():
@@ -455,8 +192,10 @@ async def test_the_user_sees_everything_that_becomes_public_before_agreeing():
             "first comment",
             "collaborators",
             "place",
+            "title on YouTube",
+            "who sees the post",
         ):
-            assert part in seen, (name, part)
+            assert part in " ".join(seen.split()), (name, part)
     assert "an uploaded video, is not that agreement" in entries["publish_now"]
     assert "only after the user has seen the change and agreed" in entries["update_post"]
     assert "everything else that will be public" in instructions
@@ -623,7 +362,10 @@ async def test_the_answer_names_every_post_of_the_plan(tools):
 
 
 async def test_a_post_needs_a_text(service, tools):
-    expected = "Pass instagram_text, facebook_text or both."
+    expected = (
+        "Pass the text of every channel the post goes to: instagram_text, facebook_text, "
+        "tiktok_text, youtube_text or linkedin_text."
+    )
     assert await error_of(tools.publish_now("acme", [CARD])) == expected
     assert await error_of(tools.schedule_post("acme", [CARD], SIX, " ", "")) == expected
     assert service.requests == []
@@ -860,9 +602,15 @@ async def test_both_tools_that_create_a_post_take_a_video():
 @pytest.mark.parametrize(
     ("content", "message"),
     [
-        ({}, "Pass images, or as video the video_url that create_video_upload returned."),
-        ({"video": "https://files.test/u/acme.vd_1"}, "Pass images, or as video the video_url"),
-        ({"video": VIDEO, "images": [CARD]}, "either images or a video. Pass one of them."),
+        (
+            {},
+            "Pass images, as video the video_url that create_video_upload returned, or as pdf the "
+            "PDF that render_carousel returned.",
+        ),
+        ({"video": "https://files.test/u/acme.vd_1"}, "Pass images, as video the video_url"),
+        ({"pdf": CARD}, "or as pdf the PDF that render_carousel returned."),
+        ({"video": VIDEO, "images": [CARD]}, "images, a video or a PDF. Pass one of them"),
+        ({"video": VIDEO, "pdf": PDF}, "images, a video or a PDF. Pass one of them"),
     ],
 )
 async def test_what_a_post_shows_has_to_be_clear(content, message):
@@ -898,7 +646,7 @@ async def test_alt_texts_belong_to_images_and_a_cover_to_a_video(
 async def test_a_video_that_facebook_refuses_leaves_no_post_for_instagram(service, tools):
     await tools.publish_now("acme", None, "Kurz", "Lang", video=VIDEO)
     assert [body["channels"] for body in service.bodies()] == [["facebook"], ["instagram"]]
-    service.on_facebook = TOO_LONG
+    service.against_video = {"facebook": TOO_LONG}
     assert await error_of(tools.publish_now("acme", None, "Neu", "Alt", video=VIDEO)) == TOO_LONG
     assert await error_of(tools.publish_now("acme", None, "Neu", "Neu", video=VIDEO)) == TOO_LONG
     assert len(service.posts) == 2
@@ -1059,7 +807,7 @@ async def test_what_did_not_follow_a_post_never_asks_for_a_new_one(
     monkeypatch, service, tools, status, name, extras, video
 ):
     monkeypatch.setattr(publishing, "WAIT_S", 0.05)
-    monkeypatch.setattr(publishing, "VIDEO_WAIT_S", 0.05)
+    monkeypatch.setattr(publishing, "LONG_WAIT_S", 0.05)
     service.additions = status
     images = None if video else [CARD]
     answer = await tools.publish_now("acme", images, None, "Hallo", extras, video)

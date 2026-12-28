@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-# What Instagram takes. Facebook's limits are narrower and left to contentgun-publish, because a
-# video may be meant for Instagram alone.
+# What Instagram takes. Facebook, TikTok and LinkedIn have narrower limits, which are left to
+# contentgun-publish, because a video may be meant for Instagram alone.
 MAX_BYTES = 300_000_000
 MIN_SECONDS = 3
 MAX_SECONDS = 15 * 60
