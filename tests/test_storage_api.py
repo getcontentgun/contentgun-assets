@@ -259,7 +259,9 @@ async def saved_output(storage_app, tenant: str = ACME) -> str:
     return path_of(saved.url)
 
 
-async def test_an_output_is_served_without_a_key(storage_client, storage_app):
+async def test_an_output_is_served_without_a_key(storage_client, storage_app, monkeypatch):
+    moment = files_module.now()
+    monkeypatch.setattr(files_module, "now", lambda: moment)
     path = await saved_output(storage_app)
     response = await storage_client.get(path)
     assert response.status_code == 200
